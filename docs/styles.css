@@ -1356,3 +1356,147 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
     clip-path: none !important;
   }
 }
+
+/* Studio recordings are 1776 × 1116. Leave room for the sticky navigation,
+   frame heading and playback row, even on a short laptop screen. */
+.exhibit { --container-max: clamp(1180px, 90vw, 1300px); }
+@media (min-width: 1360px) and (max-width: 1619px) {
+  .vernier-label { display: none; }
+}
+/* Only the letterbox area behind the uncropped video. */
+.film-window {
+  --hw-video-matte: #131514;
+  position: relative;
+  overflow: hidden;
+  background: var(--hw-video-matte);
+}
+.film-window video { cursor: pointer; }
+.solo-viewport, .workbench-frame .film-window {
+  aspect-ratio: 148 / 93;
+  max-height: max(64vh, 100vh - 190px);
+}
+.emu-frame .film-window { flex: 1; min-height: 200px; }
+.film-action:not([hidden]) {
+  display: block;
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%,-50%);
+  border: 1px solid var(--hw-border);
+  background: rgba(8,12,10,.93);
+  color: var(--hw-text);
+  border-radius: 6px;
+  padding: 12px 20px;
+  white-space: nowrap;
+}
+@media (min-width: 961px) {
+  .theater-shell:not(:fullscreen) .theater-grid {
+    grid-template-columns: minmax(0, 1fr) clamp(40px, 3.4vw, 48px) clamp(284px, 27%, 360px);
+  }
+}
+@media (max-width: 960px) {
+  .emu-frame .film-window { height: clamp(195px,36vh,360px); flex: none; }
+  .hw-topbar { font-size: 10px; padding: 0 10px; }
+}
+
+/* Each recording has a complete frame. One chapter rail sits on the paper
+   below the entire scene, whether it contains one recording or two. */
+.theater-shell .hw-frame {
+  border-radius: var(--radius-hw);
+  border-bottom: 1px solid var(--hw-border);
+  box-shadow: 0 10px 24px -20px rgba(15,18,16,.36);
+}
+.theater-rail {
+  --progress: var(--opt-green-ink);
+  --track: rgba(24,23,21,.16);
+  --hover: rgba(24,23,21,.055);
+  --foreground: var(--ink);
+  --secondary: var(--ink-secondary);
+  --line: var(--hairline-strong);
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  gap: clamp(18px,2.1vw,32px);
+  margin-top: 18px;
+  padding: 0 1px 10px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--secondary);
+}
+.rail-segments { gap: 10px; }
+.rail-seg-btn { min-width: 0; gap: 8px; }
+.rail-seg-track {
+  display: block;
+  position: relative;
+  height: 3px;
+  background: var(--track);
+}
+.rail-seg-fill { display: block; background: var(--progress); box-shadow: none; }
+.rail-seg-label, .rail-seg-btn.done .rail-seg-label {
+  color: var(--secondary);
+  font-size: 11px;
+  gap: 6px;
+}
+.rail-seg-label .seg-text { display: inline; font: 12px/1.45 var(--font-sans); }
+.rail-seg-btn:hover .rail-seg-label { color: var(--foreground); }
+.rail-seg-btn.active .rail-seg-label { color: var(--progress); font-weight: 600; }
+.rail-seg-btn.active .seg-text { font-weight: 600; }
+.rail-controls { padding-top: 0; gap: 14px; font-size: 12px; }
+.rail-ctrl-group { gap: 3px; }
+.rail-mini-btn {
+  min-height: 31px;
+  padding: 0 8px;
+  color: var(--foreground);
+  font-size: 12px;
+  border-color: transparent;
+  background: none;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.rail-mini-btn[data-play-btn] { border-color: var(--line); width: 66px; margin-right: 5px; }
+.rail-mini-btn:hover { background: var(--hover); color: var(--foreground); border-color: currentColor; }
+.rail-controls [data-time-readout] { padding-left: 18px; border-left: 1px solid var(--line); white-space: nowrap; }
+.theater-rail button:focus-visible { outline: 2px solid var(--progress); outline-offset: -2px; }
+
+@media (max-width: 960px) {
+  .theater-rail { grid-template-columns: 1fr; gap: 6px; margin-top: 12px; padding-bottom: 6px; }
+  .rail-segments { gap: 5px; }
+  .rail-seg-btn { gap: 6px; min-height: 32px; }
+  .rail-seg-label span:first-child { display: none; }
+  .rail-controls { flex-wrap: wrap; gap: 8px; }
+  .rail-ctrl-group { gap: 5px; }
+  .rail-mini-btn, .rail-mini-btn[data-play-btn] {
+    font-size: 11px;
+    width: auto;
+    min-height: 36px;
+    margin: 0;
+    padding: 0 6px;
+    border-color: var(--line);
+  }
+  .rail-controls [data-time-readout] { padding: 0; border: 0; font-size: 11px; }
+}
+@media (max-width: 600px) {
+  .rail-seg-label .seg-text { font-size: 11px; }
+}
+@media (max-width: 350px) {
+  .rail-mini-btn, .rail-mini-btn[data-play-btn] { padding: 0 4px; }
+  .rail-ctrl-group { gap: 3px; }
+}
+
+/* Fullscreen uses the same layout against a dark viewing surface. */
+.theater-shell:fullscreen { background: #060808; display: flex; justify-content: center; padding: 1.5vw; }
+.theater-shell:fullscreen .solo-viewport,
+.theater-shell:fullscreen .workbench-frame .film-window { max-height: calc(100vh - 3vw - 124px); }
+.theater-shell:fullscreen .theater-rail {
+  --progress: var(--opt-green);
+  --track: var(--hw-border-strong);
+  --hover: var(--hw-surface);
+  --foreground: var(--hw-text);
+  --secondary: var(--hw-muted);
+  --line: var(--hw-border-strong);
+}
+@media (max-width: 960px) {
+  .theater-shell:fullscreen { overflow: auto; justify-content: flex-start; }
+}

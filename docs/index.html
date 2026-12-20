@@ -4,11 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>COLENS — Personal Agent for 532nm AR Glasses</title>
-  <meta name="description" content="COLENS 是一款面向单色光波导 AR 眼镜的 Personal Agent，能够记住个人偏好、通过自然语言创建并无感热更新镜片微应用、接入外部实时数据并主动发现重复需求。" />
+  <meta name="description" content="COLENS 是面向智能眼镜的个人助手原型，支持对话、偏好、应用创建与修改、外部数据和主动建议。" />
   <meta property="og:title" content="COLENS — Personal Agent for 532nm AR Glasses" />
-  <meta property="og:description" content="Natural language to 532nm monochrome waveguide micro-apps." />
+  <meta property="og:description" content="用自然语言创建、修改眼镜应用。观看 COLENS Studio 与 RayNeo 官方 Lite 模拟器的五组演示。" />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="./assets/og-cover.png" />
+  <link rel="canonical" href="https://zachary2z.github.io/COLENS/" />
+  <meta property="og:url" content="https://zachary2z.github.io/COLENS/" />
+  <meta property="og:image" content="https://zachary2z.github.io/COLENS/assets/og-cover.png" />
+  <meta property="og:image:width" content="2152" />
+  <meta property="og:image:height" content="1020" />
+  <meta property="og:image:alt" content="COLENS Studio 工作台与 RayNeo 官方 Lite 模拟器实录" />
+
 
   <!-- 02 错位双层框 Favicon (与左上角 Logo 及页脚严格一致) -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='2.5' y='7.5' width='15.5' height='15.5' rx='3.2' fill='none' stroke='%23181715' stroke-width='1.9'/%3E%3Crect x='9.5' y='3.5' width='15.5' height='15.5' rx='3.2' fill='%230F1412' stroke='%2339FF88' stroke-width='1.8'/%3E%3Ccircle cx='21' cy='7.5' r='1.7' fill='%2339FF88'/%3E%3C/svg%3E" />
@@ -48,12 +54,12 @@
       <span class="vernier-tick"></span>
     </a>
     <a class="vernier-item" href="#fig-03" data-target="fig-03">
-      <span class="vernier-label">03 LIVE API</span>
+      <span class="vernier-label">03 DATA</span>
       <span class="vernier-dot"></span>
       <span class="vernier-tick"></span>
     </a>
     <a class="vernier-item" href="#fig-04" data-target="fig-04">
-      <span class="vernier-label">04 HOT-RELOAD</span>
+      <span class="vernier-label">04 EDIT</span>
       <span class="vernier-dot"></span>
       <span class="vernier-tick"></span>
     </a>
@@ -81,13 +87,13 @@
         <a class="nav-link" href="#fig-01" data-section="fig-01"><span class="num">01</span>记忆</a>
         <a class="nav-link" href="#fig-02" data-section="fig-02"><span class="num">02</span>创建</a>
         <a class="nav-link" href="#fig-03" data-section="fig-03"><span class="num">03</span>外部数据</a>
-        <a class="nav-link" href="#fig-04" data-section="fig-04"><span class="num">04</span>修改热更</a>
-        <a class="nav-link" href="#fig-05" data-section="fig-05"><span class="num">05</span>主动洞察</a>
+        <a class="nav-link" href="#fig-04" data-section="fig-04"><span class="num">04</span>修改</a>
+        <a class="nav-link" href="#fig-05" data-section="fig-05"><span class="num">05</span>主动建议</a>
         <span class="nav-spy-line" id="navSpyLine"></span>
       </nav>
 
       <div class="nav-actions">
-        <a class="btn-paper" id="navGithubBtn" href="#" target="_blank" rel="noopener noreferrer">
+        <a class="btn-paper" id="navGithubBtn" href="https://github.com/Zachary2z/COLENS" target="_blank" rel="noopener noreferrer">
           GitHub <span class="arrow">↗</span>
         </a>
       </div>
@@ -110,12 +116,10 @@
             Natural language to <em>532nm</em> monochrome waveguide micro-apps.
           </h1>
 
-          <p class="hero-subtitle">
-            面向单色光波导智能眼镜的 Personal Agent<span class="dot-sep">·</span>理解个人长期偏好，用自然语言创建并无感热更新镜片微应用，接入实时数据，并从重复行为中主动提议新工具。
-          </p>
+          <p class="hero-subtitle">面向智能眼镜的个人助手。用自然语言创建镜片工具，在 Studio 里继续修改，在 RayNeo 官方 Lite 模拟器上体验。</p>
 
           <div class="hero-cta">
-            <a class="btn-paper btn-paper-primary" id="heroGithubBtn" href="#" target="_blank" rel="noopener noreferrer">
+            <a class="btn-paper btn-paper-primary" id="heroGithubBtn" href="https://github.com/Zachary2z/COLENS" target="_blank" rel="noopener noreferrer">
               查看 GitHub 源码 <span class="arrow">↗</span>
             </a>
             <button type="button" class="btn-paper" id="copyEmailBtn" data-copy-email>
@@ -124,15 +128,15 @@
           </div>
 
           <div class="hero-index" aria-label="章节索引">
-            <a href="#fig-01"><span class="idx-num">01</span>对话与记忆分层</a>
+            <a href="#fig-01"><span class="idx-num">01</span>对话与记忆</a>
             <span class="idx-dot">·</span>
             <a href="#fig-02"><span class="idx-num">02</span>微应用创建</a>
             <span class="idx-dot">·</span>
-            <a href="#fig-03"><span class="idx-num">03</span>外部实时数据</a>
+            <a href="#fig-03"><span class="idx-num">03</span>外部数据</a>
             <span class="idx-dot">·</span>
-            <a href="#fig-04"><span class="idx-num">04</span>保进度热更新</a>
+            <a href="#fig-04"><span class="idx-num">04</span>对话修改</a>
             <span class="idx-dot">·</span>
-            <a href="#fig-05"><span class="idx-num">05</span>主动洞察沙箱</a>
+            <a href="#fig-05"><span class="idx-num">05</span>主动建议</a>
           </div>
         </div>
       </div>
@@ -146,21 +150,13 @@
         <div class="exhibit-rule"></div>
         <div class="exhibit-header">
           <div class="exhibit-heading-group">
-            <div class="exhibit-meta">
-              <span class="fig-id">FIG. 01</span>
-              <span>·</span>
-              <span class="spec-badge" data-calibrate="MEMORY & TOOLS">MEMORY &amp; TOOLS</span>
-            </div>
-            <h2 class="exhibit-title">对话执行<span class="dot-sep">·</span>长期偏好与临时覆盖分层</h2>
-            <p class="exhibit-lead">
-              不止于基础问答与临时计时计数，Agent 能明确区分「已确认的长期习惯」与「单次临时覆盖」，确保一次例外不会污染个人记忆库。
-            </p>
+            <div class="exhibit-meta"><span class="fig-id">FIG. 01</span><span>·</span><span class="spec-badge" data-calibrate="CHAT & MEMORY">CHAT & MEMORY</span></div>
+            <h2 class="exhibit-title">对话与记忆<span class="dot-sep">·</span>先聊聊，再记住偏好</h2>
+            <p class="exhibit-lead">问完深圳有哪些去处，接着问「那香港呢？」。切换到偏好记忆，看看如何把每个拉伸动作的默认时长设为 40 秒。</p>
           </div>
+          <div class="scene-tabs" data-scene-tabs="fig01" role="tablist" aria-label="对话与记忆"></div>
         </div>
-
-        <div class="plate-stage" data-parallax>
-          <div class="solo-shell" id="solo-fig01" data-solo="fig01"></div>
-        </div>
+        <div class="plate-stage" data-parallax><div class="theater-shell" data-film="fig01" id="theater-fig01"></div></div>
       </div>
     </section>
 
@@ -172,61 +168,31 @@
         <div class="exhibit-rule"></div>
         <div class="exhibit-header">
           <div class="exhibit-heading-group">
-            <div class="exhibit-meta">
-              <span class="fig-id">FIG. 02</span>
-              <span>·</span>
-              <span class="spec-badge" data-calibrate="0 → 1 GENERATE">0 → 1 GENERATE</span>
-            </div>
-            <h2 class="exhibit-title">自然语言创建<span class="dot-sep">·</span>一句话点亮 532nm 镜片</h2>
-            <p class="exhibit-lead">
-              输入场景需求即可生成可交互、可保存的镜片微应用；右侧 RayNeo Lite 从待机态被光波导脉冲唤醒，并支持真实表冠切步与翻页。
-            </p>
+            <div class="exhibit-meta"><span class="fig-id">FIG. 02</span><span>·</span><span class="spec-badge" data-calibrate="STUDIO × LITE">STUDIO × LITE</span></div>
+            <h2 class="exhibit-title">自然语言创建<span class="dot-sep">·</span>把一句话变成镜片工具</h2>
+            <p class="exhibit-lead">先在 Studio 里提出需求、查看预览。点击同步后，右侧开始播放 RayNeo Lite 模拟器的操作实录。</p>
           </div>
-
-          <div class="scene-tabs" data-scene-tabs="fig02" role="tablist" aria-label="FIG. 02 微应用场景">
-            <button type="button" class="scene-tab active" data-scene="checklist" role="tab"><span class="tab-num">01</span>出门清单</button>
-            <button type="button" class="scene-tab" data-scene="fitness" role="tab"><span class="tab-num">02</span>健身助手</button>
-            <button type="button" class="scene-tab" data-scene="coffee" role="tab"><span class="tab-num">03</span>手冲咖啡</button>
-            <button type="button" class="scene-tab" data-scene="speech" role="tab"><span class="tab-num">04</span>演讲提示</button>
-            <span class="scene-tab-underline"></span>
-          </div>
+          <div class="scene-tabs" data-scene-tabs="fig02" role="tablist" aria-label="自然语言创建"></div>
         </div>
-
-        <div class="plate-stage" data-parallax>
-          <div class="theater-shell" id="theater-fig02" data-theater="fig02"></div>
-        </div>
+        <div class="plate-stage" data-parallax><div class="theater-shell" data-film="fig02" id="theater-fig02"></div></div>
       </div>
     </section>
 
     <!-- ===================================================================
-         FIG. 03｜外部实时数据与快照 (方案 A + 双屏主从同步剧场)
+         FIG. 03｜外部数据与快照 (方案 A + 双屏主从同步剧场)
          =================================================================== -->
     <section class="exhibit" id="fig-03" data-exhibit="fig-03">
       <div class="container">
         <div class="exhibit-rule"></div>
         <div class="exhibit-header">
           <div class="exhibit-heading-group">
-            <div class="exhibit-meta">
-              <span class="fig-id">FIG. 03</span>
-              <span>·</span>
-              <span class="spec-badge" data-calibrate="LIVE API SNAPSHOT">LIVE API SNAPSHOT</span>
-            </div>
-            <h2 class="exhibit-title">外部实时数据<span class="dot-sep">·</span>单色镜片上的克制快照</h2>
-            <p class="exhibit-lead">
-              连接实时天气与 NBA 赛事接口，按单色光波导高对比原则压缩信息密度；同步至镜片后带更新时间标识，并可通过表冠在多视图间切换。
-            </p>
+            <div class="exhibit-meta"><span class="fig-id">FIG. 03</span><span>·</span><span class="spec-badge" data-calibrate="DATA SNAPSHOTS">DATA SNAPSHOTS</span></div>
+            <h2 class="exhibit-title">外部数据<span class="dot-sep">·</span>把关心的数字留在眼前</h2>
+            <p class="exhibit-lead">深圳气温来自 Open-Meteo，76 人赛况来自 BALLDONTLIE。录屏展示拍摄时的数据，镜端比分以本次同步的快照为准。</p>
           </div>
-
-          <div class="scene-tabs" data-scene-tabs="fig03" role="tablist" aria-label="FIG. 03 外部数据场景">
-            <button type="button" class="scene-tab active" data-scene="weather" role="tab"><span class="tab-num">01</span>天气实况</button>
-            <button type="button" class="scene-tab" data-scene="nba" role="tab"><span class="tab-num">02</span>NBA 赛事</button>
-            <span class="scene-tab-underline"></span>
-          </div>
+          <div class="scene-tabs" data-scene-tabs="fig03" role="tablist" aria-label="外部数据"></div>
         </div>
-
-        <div class="plate-stage" data-parallax>
-          <div class="theater-shell" id="theater-fig03" data-theater="fig03"></div>
-        </div>
+        <div class="plate-stage" data-parallax><div class="theater-shell" data-film="fig03" id="theater-fig03"></div></div>
       </div>
     </section>
 
@@ -238,54 +204,31 @@
         <div class="exhibit-rule"></div>
         <div class="exhibit-header">
           <div class="exhibit-heading-group">
-            <div class="exhibit-meta">
-              <span class="fig-id">FIG. 04</span>
-              <span>·</span>
-              <span class="spec-badge" data-calibrate="v1 → v2 HOT-RELOAD">v1 → v2 HOT-RELOAD</span>
-            </div>
-            <h2 class="exhibit-title">对话持续修改<span class="dot-sep">·</span>运行中无感保进度热更</h2>
-            <p class="exhibit-lead">
-              右侧镜片默认处于 v1 运行中途；通过自然语言调整列表、时长或数据字段后，光波导脉冲触发 v2 热更新，既有勾选状态与训练组数丝毫不丢。
-            </p>
+            <div class="exhibit-meta"><span class="fig-id">FIG. 04</span><span>·</span><span class="spec-badge" data-calibrate="STUDIO · EDIT">STUDIO · EDIT</span></div>
+            <h2 class="exhibit-title">对话修改<span class="dot-sep">·</span>继续改刚才的应用</h2>
+            <p class="exhibit-lead">把关注的球队从 76 人换成湖人，或把训练目标改成 5 组、组间休息 30 秒。两段实录均展示 Studio 内的修改与确认。</p>
           </div>
-
-          <div class="scene-tabs" data-scene-tabs="fig04" role="tablist" aria-label="FIG. 04 热更新场景">
-            <button type="button" class="scene-tab active" data-scene="checklist_v2" role="tab"><span class="tab-num">01</span>出门清单 · 保勾选</button>
-            <button type="button" class="scene-tab" data-scene="fitness_v2" role="tab"><span class="tab-num">02</span>健身助手 · 保组数</button>
-            <button type="button" class="scene-tab" data-scene="weather_v2" role="tab"><span class="tab-num">03</span>天气组件 · 改字段</button>
-            <span class="scene-tab-underline"></span>
-          </div>
+          <div class="scene-tabs" data-scene-tabs="fig04" role="tablist" aria-label="对话修改"></div>
         </div>
-
-        <div class="plate-stage" data-parallax>
-          <div class="theater-shell" id="theater-fig04" data-theater="fig04"></div>
-        </div>
+        <div class="plate-stage" data-parallax><div class="theater-shell" data-film="fig04" id="theater-fig04"></div></div>
       </div>
     </section>
 
     <!-- ===================================================================
-         FIG. 05｜Demo Lab：主动洞察与行为沙箱 (通栏 16:9 单画框剧场)
+         FIG. 05｜Demo Lab：主动建议与行为沙箱 (通栏 16:9 单画框剧场)
          =================================================================== -->
     <section class="exhibit" id="fig-05" data-exhibit="fig-05">
       <div class="container">
         <div class="exhibit-rule"></div>
         <div class="exhibit-header">
           <div class="exhibit-heading-group">
-            <div class="exhibit-meta">
-              <span class="fig-id">FIG. 05</span>
-              <span>·</span>
-              <span class="spec-badge" data-calibrate="PROACTIVE SANDBOX">PROACTIVE SANDBOX</span>
-            </div>
-            <h2 class="exhibit-title">Demo Lab<span class="dot-sep">·</span>跨天行为回放与主动提议</h2>
-            <p class="exhibit-lead">
-              为解决长周期行为难以在短演示内复现的问题，内置隔离沙箱支持一键注入 3 天重复工具记录，观察 Agent 主动建议合成微应用并加速验收计时提醒。
-            </p>
+            <div class="exhibit-meta"><span class="fig-id">FIG. 05</span><span>·</span><span class="spec-badge" data-calibrate="DEMO LAB">DEMO LAB</span></div>
+            <h2 class="exhibit-title">Demo Lab<span class="dot-sep">·</span>从重复操作中发现需求</h2>
+            <p class="exhibit-lead">在独立的模拟历史中，反复使用训练计数和休息计时。助手提议把两件事合成一个工具，先试用，再决定是否保存。</p>
           </div>
+          <div class="scene-tabs" data-scene-tabs="fig05" role="tablist" aria-label="Demo Lab"></div>
         </div>
-
-        <div class="plate-stage" data-parallax>
-          <div class="solo-shell" id="solo-fig05" data-solo="fig05"></div>
-        </div>
+        <div class="plate-stage" data-parallax><div class="theater-shell" data-film="fig05" id="theater-fig05"></div></div>
       </div>
     </section>
 
@@ -296,19 +239,19 @@
       <div class="container">
         <div class="notes-grid">
           <article class="note-card">
-            <span class="note-idx">NOTE 01 · OPTICAL CONSTRAINT</span>
-            <h3>面向 532nm 单色视场的减法设计</h3>
-            <p>单色光波导眼镜不存在色彩层级，界面必须依靠等宽数字、短句锚点与清晰焦点框承载信息，确保抬眼一瞥即可获取核心状态而不遮挡现实视线。</p>
+            <span class="note-idx">NOTE 01 · GLANCEABLE DESIGN</span>
+            <h3>让关键信息一眼可见</h3>
+            <p>眼镜上的注意力比屏幕空间更珍贵。COLENS 将复杂的需求表达与配置留在 Studio，让镜片只呈现此刻需要的信息和操作，尽可能减少对现实世界的干扰。</p>
           </article>
           <article class="note-card">
-            <span class="note-idx">NOTE 02 · STATEFUL HOT-RELOAD</span>
-            <h3>运行态保留优先于全量重绘</h3>
-            <p>真实佩戴场景中，微应用往往已经执行到一半。将数据结构 Schema 与运行态 State 解耦后，对话下发的增量修改可在不丢失进度前提下热更新上屏。</p>
+            <span class="note-idx">NOTE 02 · GENERATIVE TOOLS</span>
+            <h3>让需求成为可以反复使用的工具</h3>
+            <p>一次提问可以获得答案，反复出现的需求则值得拥有一个工具。COLENS 让 Agent 根据用户意图组合已有能力，生成可运行、可修改、可持续使用的眼镜应用。</p>
           </article>
           <article class="note-card">
-            <span class="note-idx">NOTE 03 · VERIFIABLE PROACTIVITY</span>
-            <h3>让“主动智能”具备可验收性</h3>
-            <p>跨天行为触发的主动建议难以在短时沟通中现场复现。通过 Demo Lab 隔离沙箱与虚拟时钟加速，可将隐性的长期洞察转化为可验证的交互闭环。</p>
+            <span class="note-idx">NOTE 03 · PROACTIVE INTELLIGENCE</span>
+            <h3>在用户开口之前，发现需求</h3>
+            <p>当用户反复组合使用计数与休息计时，Agent 可以发现其中的规律，主动建议创建一个训练助手。用户可以先试用，再决定是否将它留下。</p>
           </article>
         </div>
       </div>
@@ -327,7 +270,7 @@
         <span id="footerAuthor">COLENS · Crafted for 532nm Waveguide AR</span>
       </div>
       <div class="footer-links">
-        <a id="footerGithubLink" href="#" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <a id="footerGithubLink" href="https://github.com/Zachary2z/COLENS" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
         <button type="button" data-copy-email id="footerCopyEmail">Email</button>
       </div>
     </div>
