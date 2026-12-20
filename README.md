@@ -1,7 +1,5 @@
 <h1 align="center">COLENS</h1>
 
-<p align="center"><strong>用一句话定制眼镜应用，下一句接着改。</strong></p>
-
 <p align="center">
   <a href="#核心功能">核心功能</a> ·
   <a href="#产品架构">产品架构</a> ·
