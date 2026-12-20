@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "app_id": "departure",
+  "name": "出行检查清单",
+  "layout": { "preset": "metric_list" },
+  "state": {
+    "bag": {
+      "type": "list",
+      "initial": [
+        { "id": "passport", "text": "护照和签证" },
+        { "id": "ticket", "text": "确认车票" },
+        { "id": "charger", "text": "手机充电器" },
+        { "id": "keys", "text": "家门钥匙" },
+        { "id": "windows", "text": "关好门窗" }
+      ]
+    }
+  },
+  "components": {
+    "progress": { "type": "Metric", "slot": "left", "key": "bag", "label": "已完成", "show_max": true },
+    "items": { "type": "List", "slot": "right", "key": "bag" }
+  },
+  "actions": {
+    "mark": { "label": "切换勾选", "steps": [{ "op": "list.toggle", "key": "bag" }] },
+    "forward": { "label": "下一项", "steps": [{ "op": "content.next", "key": "bag" }] },
+    "rewind": { "label": "上一项", "steps": [{ "op": "content.previous", "key": "bag" }] }
+  },
+  "input_bindings": { "primary": "mark", "next": "forward", "previous": "rewind" }
+}

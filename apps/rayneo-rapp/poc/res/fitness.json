@@ -1,0 +1,7 @@
+{
+  "layout": "dual_metric",
+  "title": "力量训练",
+  "label": "完成组数",
+  "limit": 5,
+  "rest": 90
+}

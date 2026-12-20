@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "app_id": "pour_over",
+  "name": "手冲咖啡助手",
+  "layout": { "preset": "step_card" },
+  "state": {
+    "steps": {
+      "type": "steps",
+      "initial": [
+        { "id": "bloom", "title": "闷蒸", "duration": 30 },
+        { "id": "pour", "title": "绕圈注水", "duration": 45 },
+        { "id": "drain", "title": "等待滴滤", "duration": 60 }
+      ]
+    }
+  },
+  "timers": { "stage": { "duration_source": { "type": "current_step", "steps_key": "steps" } } },
+  "components": {
+    "current": { "type": "Step", "slot": "content", "steps_key": "steps" },
+    "stage_timer": { "type": "Timer", "slot": "timer", "label": "本段剩余", "timer_id": "stage" }
+  },
+  "actions": {
+    "toggle_timer": { "label": "开始或暂停", "steps": [{ "op": "timer.toggle", "timer_id": "stage" }] },
+    "advance": {
+      "label": "下一步",
+      "steps": [
+        { "op": "step.next", "steps_key": "steps" },
+        { "op": "timer.reset", "timer_id": "stage" },
+        { "op": "timer.start", "timer_id": "stage" }
+      ]
+    },
+    "return_step": {
+      "label": "上一步",
+      "steps": [
+        { "op": "step.previous", "steps_key": "steps" },
+        { "op": "timer.reset", "timer_id": "stage" }
+      ]
+    },
+    "stage_done": { "steps": [{ "op": "alert.show", "message": "本段结束" }] }
+  },
+  "events": { "timer.stage.finished": "stage_done" },
+  "input_bindings": { "primary": "toggle_timer", "next": "advance", "previous": "return_step" }
+}

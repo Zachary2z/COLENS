@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>COLENS — Personal Agent for 532nm AR Glasses</title>
+  <meta name="description" content="COLENS 是一款面向单色光波导 AR 眼镜的 Personal Agent，能够记住个人偏好、通过自然语言创建并无感热更新镜片微应用、接入外部实时数据并主动发现重复需求。" />
+  <meta property="og:title" content="COLENS — Personal Agent for 532nm AR Glasses" />
+  <meta property="og:description" content="Natural language to 532nm monochrome waveguide micro-apps." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="./assets/og-cover.png" />
+
+  <!-- 02 错位双层框 Favicon (与左上角 Logo 及页脚严格一致) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='2.5' y='7.5' width='15.5' height='15.5' rx='3.2' fill='none' stroke='%23181715' stroke-width='1.9'/%3E%3Crect x='9.5' y='3.5' width='15.5' height='15.5' rx='3.2' fill='%230F1412' stroke='%2339FF88' stroke-width='1.8'/%3E%3Ccircle cx='21' cy='7.5' r='1.7' fill='%2339FF88'/%3E%3C/svg%3E" />
+
+  <!-- 国内无代理非阻塞异步字体加载 (Newsreader + Noto Serif SC 400 + Inter + JetBrains Mono) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&family=Noto+Serif+SC:wght@400&display=swap"
+    rel="stylesheet"
+    media="print"
+    onload="this.media='all'"
+  />
+  <noscript>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&family=Noto+Serif+SC:wght@400&display=swap"
+      rel="stylesheet"
+    />
+  </noscript>
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- 顶部 1.5px 全局光学阅读进度条 -->
+  <div class="reading-progress" id="readingProgress" aria-hidden="true"></div>
+
+  <!-- 宽屏右侧光学游标尺 (>= 1360px) -->
+  <aside class="vernier-scale" id="vernierScale" aria-label="章节游标导航">
+    <a class="vernier-item" href="#fig-01" data-target="fig-01">
+      <span class="vernier-label">01 MEMORY</span>
+      <span class="vernier-dot"></span>
+      <span class="vernier-tick"></span>
+    </a>
+    <a class="vernier-item" href="#fig-02" data-target="fig-02">
+      <span class="vernier-label">02 CREATE</span>
+      <span class="vernier-dot"></span>
+      <span class="vernier-tick"></span>
+    </a>
+    <a class="vernier-item" href="#fig-03" data-target="fig-03">
+      <span class="vernier-label">03 LIVE API</span>
+      <span class="vernier-dot"></span>
+      <span class="vernier-tick"></span>
+    </a>
+    <a class="vernier-item" href="#fig-04" data-target="fig-04">
+      <span class="vernier-label">04 HOT-RELOAD</span>
+      <span class="vernier-dot"></span>
+      <span class="vernier-tick"></span>
+    </a>
+    <a class="vernier-item" href="#fig-05" data-target="fig-05">
+      <span class="vernier-label">05 PROACTIVE</span>
+      <span class="vernier-dot"></span>
+      <span class="vernier-tick"></span>
+    </a>
+  </aside>
+
+  <!-- 吸顶顶栏 -->
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="COLENS 首页">
+        <!-- 02 错位双层框 SVG Logo (锁定资产) -->
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="2.5" y="7.5" width="15.5" height="15.5" rx="3.2" stroke="#181715" stroke-width="1.8" />
+          <rect class="logo-lens" x="9.5" y="3.5" width="15.5" height="15.5" rx="3.2" fill="#0F1412" stroke="#39FF88" stroke-width="1.7" />
+          <circle class="logo-dot" cx="21" cy="7.5" r="1.6" fill="#39FF88" />
+        </svg>
+        <span class="brand-name">COLENS</span>
+      </a>
+
+      <nav class="nav-links" id="navLinks" aria-label="主导航">
+        <a class="nav-link" href="#fig-01" data-section="fig-01"><span class="num">01</span>记忆</a>
+        <a class="nav-link" href="#fig-02" data-section="fig-02"><span class="num">02</span>创建</a>
+        <a class="nav-link" href="#fig-03" data-section="fig-03"><span class="num">03</span>外部数据</a>
+        <a class="nav-link" href="#fig-04" data-section="fig-04"><span class="num">04</span>修改热更</a>
+        <a class="nav-link" href="#fig-05" data-section="fig-05"><span class="num">05</span>主动洞察</a>
+        <span class="nav-spy-line" id="navSpyLine"></span>
+      </nav>
+
+      <div class="nav-actions">
+        <a class="btn-paper" id="navGithubBtn" href="#" target="_blank" rel="noopener noreferrer">
+          GitHub <span class="arrow">↗</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ===================================================================
+         首屏封面 (Hero)
+         =================================================================== -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-inner" id="heroInner">
+          <div class="hero-kicker">
+            <span class="status-pulse"></span>
+            <span>COLENS · PERSONAL AGENT FOR AR GLASSES</span>
+          </div>
+
+          <h1 class="hero-title">
+            Natural language to <em>532nm</em> monochrome waveguide micro-apps.
+          </h1>
+
+          <p class="hero-subtitle">
+            面向单色光波导智能眼镜的 Personal Agent<span class="dot-sep">·</span>理解个人长期偏好，用自然语言创建并无感热更新镜片微应用，接入实时数据，并从重复行为中主动提议新工具。
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn-paper btn-paper-primary" id="heroGithubBtn" href="#" target="_blank" rel="noopener noreferrer">
+              查看 GitHub 源码 <span class="arrow">↗</span>
+            </a>
+            <button type="button" class="btn-paper" id="copyEmailBtn" data-copy-email>
+              复制联系邮箱
+            </button>
+          </div>
+
+          <div class="hero-index" aria-label="章节索引">
+            <a href="#fig-01"><span class="idx-num">01</span>对话与记忆分层</a>
+            <span class="idx-dot">·</span>
+            <a href="#fig-02"><span class="idx-num">02</span>微应用创建</a>
+            <span class="idx-dot">·</span>
+            <a href="#fig-03"><span class="idx-num">03</span>外部实时数据</a>
+            <span class="idx-dot">·</span>
+            <a href="#fig-04"><span class="idx-num">04</span>保进度热更新</a>
+            <span class="idx-dot">·</span>
+            <a href="#fig-05"><span class="idx-num">05</span>主动洞察沙箱</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FIG. 01｜对话执行与记忆分层 (通栏 16:9 单画框剧场)
+         =================================================================== -->
+    <section class="exhibit" id="fig-01" data-exhibit="fig-01">
+      <div class="container">
+        <div class="exhibit-rule"></div>
+        <div class="exhibit-header">
+          <div class="exhibit-heading-group">
+            <div class="exhibit-meta">
+              <span class="fig-id">FIG. 01</span>
+              <span>·</span>
+              <span class="spec-badge" data-calibrate="MEMORY & TOOLS">MEMORY &amp; TOOLS</span>
+            </div>
+            <h2 class="exhibit-title">对话执行<span class="dot-sep">·</span>长期偏好与临时覆盖分层</h2>
+            <p class="exhibit-lead">
+              不止于基础问答与临时计时计数，Agent 能明确区分「已确认的长期习惯」与「单次临时覆盖」，确保一次例外不会污染个人记忆库。
+            </p>
+          </div>
+        </div>
+
+        <div class="plate-stage" data-parallax>
+          <div class="solo-shell" id="solo-fig01" data-solo="fig01"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FIG. 02｜自然语言创建微应用 (方案 A + 双屏主从同步剧场)
+         =================================================================== -->
+    <section class="exhibit" id="fig-02" data-exhibit="fig-02">
+      <div class="container">
+        <div class="exhibit-rule"></div>
+        <div class="exhibit-header">
+          <div class="exhibit-heading-group">
+            <div class="exhibit-meta">
+              <span class="fig-id">FIG. 02</span>
+              <span>·</span>
+              <span class="spec-badge" data-calibrate="0 → 1 GENERATE">0 → 1 GENERATE</span>
+            </div>
+            <h2 class="exhibit-title">自然语言创建<span class="dot-sep">·</span>一句话点亮 532nm 镜片</h2>
+            <p class="exhibit-lead">
+              输入场景需求即可生成可交互、可保存的镜片微应用；右侧 RayNeo Lite 从待机态被光波导脉冲唤醒，并支持真实表冠切步与翻页。
+            </p>
+          </div>
+
+          <div class="scene-tabs" data-scene-tabs="fig02" role="tablist" aria-label="FIG. 02 微应用场景">
+            <button type="button" class="scene-tab active" data-scene="checklist" role="tab"><span class="tab-num">01</span>出门清单</button>
+            <button type="button" class="scene-tab" data-scene="fitness" role="tab"><span class="tab-num">02</span>健身助手</button>
+            <button type="button" class="scene-tab" data-scene="coffee" role="tab"><span class="tab-num">03</span>手冲咖啡</button>
+            <button type="button" class="scene-tab" data-scene="speech" role="tab"><span class="tab-num">04</span>演讲提示</button>
+            <span class="scene-tab-underline"></span>
+          </div>
+        </div>
+
+        <div class="plate-stage" data-parallax>
+          <div class="theater-shell" id="theater-fig02" data-theater="fig02"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FIG. 03｜外部实时数据与快照 (方案 A + 双屏主从同步剧场)
+         =================================================================== -->
+    <section class="exhibit" id="fig-03" data-exhibit="fig-03">
+      <div class="container">
+        <div class="exhibit-rule"></div>
+        <div class="exhibit-header">
+          <div class="exhibit-heading-group">
+            <div class="exhibit-meta">
+              <span class="fig-id">FIG. 03</span>
+              <span>·</span>
+              <span class="spec-badge" data-calibrate="LIVE API SNAPSHOT">LIVE API SNAPSHOT</span>
+            </div>
+            <h2 class="exhibit-title">外部实时数据<span class="dot-sep">·</span>单色镜片上的克制快照</h2>
+            <p class="exhibit-lead">
+              连接实时天气与 NBA 赛事接口，按单色光波导高对比原则压缩信息密度；同步至镜片后带更新时间标识，并可通过表冠在多视图间切换。
+            </p>
+          </div>
+
+          <div class="scene-tabs" data-scene-tabs="fig03" role="tablist" aria-label="FIG. 03 外部数据场景">
+            <button type="button" class="scene-tab active" data-scene="weather" role="tab"><span class="tab-num">01</span>天气实况</button>
+            <button type="button" class="scene-tab" data-scene="nba" role="tab"><span class="tab-num">02</span>NBA 赛事</button>
+            <span class="scene-tab-underline"></span>
+          </div>
+        </div>
+
+        <div class="plate-stage" data-parallax>
+          <div class="theater-shell" id="theater-fig03" data-theater="fig03"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FIG. 04｜对话持续修改与热更新 (方案 A + 双屏主从同步剧场)
+         =================================================================== -->
+    <section class="exhibit" id="fig-04" data-exhibit="fig-04">
+      <div class="container">
+        <div class="exhibit-rule"></div>
+        <div class="exhibit-header">
+          <div class="exhibit-heading-group">
+            <div class="exhibit-meta">
+              <span class="fig-id">FIG. 04</span>
+              <span>·</span>
+              <span class="spec-badge" data-calibrate="v1 → v2 HOT-RELOAD">v1 → v2 HOT-RELOAD</span>
+            </div>
+            <h2 class="exhibit-title">对话持续修改<span class="dot-sep">·</span>运行中无感保进度热更</h2>
+            <p class="exhibit-lead">
+              右侧镜片默认处于 v1 运行中途；通过自然语言调整列表、时长或数据字段后，光波导脉冲触发 v2 热更新，既有勾选状态与训练组数丝毫不丢。
+            </p>
+          </div>
+
+          <div class="scene-tabs" data-scene-tabs="fig04" role="tablist" aria-label="FIG. 04 热更新场景">
+            <button type="button" class="scene-tab active" data-scene="checklist_v2" role="tab"><span class="tab-num">01</span>出门清单 · 保勾选</button>
+            <button type="button" class="scene-tab" data-scene="fitness_v2" role="tab"><span class="tab-num">02</span>健身助手 · 保组数</button>
+            <button type="button" class="scene-tab" data-scene="weather_v2" role="tab"><span class="tab-num">03</span>天气组件 · 改字段</button>
+            <span class="scene-tab-underline"></span>
+          </div>
+        </div>
+
+        <div class="plate-stage" data-parallax>
+          <div class="theater-shell" id="theater-fig04" data-theater="fig04"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FIG. 05｜Demo Lab：主动洞察与行为沙箱 (通栏 16:9 单画框剧场)
+         =================================================================== -->
+    <section class="exhibit" id="fig-05" data-exhibit="fig-05">
+      <div class="container">
+        <div class="exhibit-rule"></div>
+        <div class="exhibit-header">
+          <div class="exhibit-heading-group">
+            <div class="exhibit-meta">
+              <span class="fig-id">FIG. 05</span>
+              <span>·</span>
+              <span class="spec-badge" data-calibrate="PROACTIVE SANDBOX">PROACTIVE SANDBOX</span>
+            </div>
+            <h2 class="exhibit-title">Demo Lab<span class="dot-sep">·</span>跨天行为回放与主动提议</h2>
+            <p class="exhibit-lead">
+              为解决长周期行为难以在短演示内复现的问题，内置隔离沙箱支持一键注入 3 天重复工具记录，观察 Agent 主动建议合成微应用并加速验收计时提醒。
+            </p>
+          </div>
+        </div>
+
+        <div class="plate-stage" data-parallax>
+          <div class="solo-shell" id="solo-fig05" data-solo="fig05"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         设计手记 (Monograph Notes)
+         =================================================================== -->
+    <section class="notes-section">
+      <div class="container">
+        <div class="notes-grid">
+          <article class="note-card">
+            <span class="note-idx">NOTE 01 · OPTICAL CONSTRAINT</span>
+            <h3>面向 532nm 单色视场的减法设计</h3>
+            <p>单色光波导眼镜不存在色彩层级，界面必须依靠等宽数字、短句锚点与清晰焦点框承载信息，确保抬眼一瞥即可获取核心状态而不遮挡现实视线。</p>
+          </article>
+          <article class="note-card">
+            <span class="note-idx">NOTE 02 · STATEFUL HOT-RELOAD</span>
+            <h3>运行态保留优先于全量重绘</h3>
+            <p>真实佩戴场景中，微应用往往已经执行到一半。将数据结构 Schema 与运行态 State 解耦后，对话下发的增量修改可在不丢失进度前提下热更新上屏。</p>
+          </article>
+          <article class="note-card">
+            <span class="note-idx">NOTE 03 · VERIFIABLE PROACTIVITY</span>
+            <h3>让“主动智能”具备可验收性</h3>
+            <p>跨天行为触发的主动建议难以在短时沟通中现场复现。通过 Demo Lab 隔离沙箱与虚拟时钟加速，可将隐性的长期洞察转化为可验证的交互闭环。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 页脚 -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <svg class="brand-mark brand-mark-sm" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="2.5" y="7.5" width="15.5" height="15.5" rx="3.2" stroke="#181715" stroke-width="1.8" />
+          <rect x="9.5" y="3.5" width="15.5" height="15.5" rx="3.2" fill="#0F1412" stroke="#39FF88" stroke-width="1.7" />
+          <circle cx="21" cy="7.5" r="1.6" fill="#39FF88" />
+        </svg>
+        <span id="footerAuthor">COLENS · Crafted for 532nm Waveguide AR</span>
+      </div>
+      <div class="footer-links">
+        <a id="footerGithubLink" href="#" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <button type="button" data-copy-email id="footerCopyEmail">Email</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 零构建标准脚本加载：支持本地 file:// 双击直接预览，无需 Vite/服务器 -->
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

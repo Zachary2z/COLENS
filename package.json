@@ -1,0 +1,29 @@
+{
+  "name": "lensforge",
+  "private": true,
+  "workspaces": [
+    "packages/core",
+    "apps/server",
+    "apps/studio"
+  ],
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p packages/core && npm run build:core && npm run typecheck -w apps/server && npm run typecheck -w apps/studio",
+    "test": "npm run build:core && vitest run --root packages/core && npm test -w apps/server",
+    "build": "npm run build:core && npm run build -w apps/server && npm run build -w apps/studio",
+    "check:sdk": "npm run build:core && node scripts/check-core-sdk.mjs",
+    "build:core": "tsc -p packages/core/tsconfig.build.json",
+    "dev:server": "npm run build:core && npm run dev -w apps/server",
+    "dev:studio": "npm run build:core && npm run dev -w apps/studio",
+    "build:rapp": "npm run build:core && node scripts/build-rapp.mjs",
+    "dev:rapp": "node scripts/dev-rapp.mjs",
+    "dev:demo": "npm run build:core && LF_DEMO=1 node apps/server/src/main.ts"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "layout": "step_card",
+  "title": "手冲咖啡",
+  "steps": [
+    { "label": "闷蒸至 30 g", "seconds": 30 },
+    { "label": "注水至 150 g", "seconds": 45 },
+    { "label": "注水至 240 g", "seconds": 60 }
+  ]
+}

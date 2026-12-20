@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "app_id": "speech_notes",
+  "name": "演讲提词器",
+  "layout": { "preset": "single_focus" },
+  "state": {
+    "cards": {
+      "type": "pages",
+      "initial": [
+        { "id": "opening", "text": "开场：上一次你在忙碌中，为什么掏出了手机？" },
+        { "id": "example", "text": "演示：双手忙碌时，抬眼看下一步。用表冠翻页，视线回到听众。" },
+        { "id": "close", "text": "收尾：把注意力留给眼前的人。谢谢大家。" }
+      ]
+    }
+  },
+  "components": { "script": { "type": "Text", "slot": "content", "key": "cards" } },
+  "actions": {
+    "forward": { "label": "下一页", "steps": [{ "op": "content.next", "key": "cards" }] },
+    "rewind": { "label": "上一页", "steps": [{ "op": "content.previous", "key": "cards" }] }
+  },
+  "input_bindings": { "primary": "forward", "previous": "rewind" }
+}

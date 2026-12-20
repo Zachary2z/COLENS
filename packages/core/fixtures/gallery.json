@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "app_id": "gallery_entry",
+  "name": "展厅客流",
+  "layout": { "preset": "dual_metric" },
+  "params": { "capacity": 80 },
+  "state": {
+    "visitors": { "type": "integer", "initial": 0, "min": 0, "max": { "param": "capacity" } },
+    "groups": { "type": "integer", "initial": 0, "min": 0, "max": 999 }
+  },
+  "components": {
+    "count": { "type": "Metric", "slot": "left", "label": "在场人数", "key": "visitors", "show_max": true },
+    "tour": { "type": "Metric", "slot": "right", "label": "参观团次", "key": "groups" }
+  },
+  "actions": {
+    "enter": { "label": "入场", "steps": [{ "op": "state.increment", "key": "visitors", "value": 1 }] },
+    "leave": { "label": "离场", "steps": [{ "op": "state.increment", "key": "visitors", "value": -1 }] },
+    "group": { "label": "新增团次", "steps": [{ "op": "state.increment", "key": "groups", "value": 1 }] }
+  },
+  "input_bindings": { "primary": "enter", "previous": "leave", "next": "group" }
+}

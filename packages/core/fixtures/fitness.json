@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "app_id": "fitness_helper",
+  "name": "健身助手",
+  "layout": { "preset": "dual_metric" },
+  "params": { "target": 5, "rest_seconds": 90 },
+  "state": { "sets": { "type": "integer", "initial": 0, "min": 0, "max": { "param": "target" } } },
+  "timers": { "rest": { "duration_source": { "type": "param", "key": "rest_seconds" } } },
+  "components": {
+    "progress": { "type": "Metric", "slot": "left", "label": "完成组数", "key": "sets", "show_max": true },
+    "rest_timer": { "type": "Timer", "slot": "right", "label": "休息倒计时", "timer_id": "rest" }
+  },
+  "actions": {
+    "complete_set": {
+      "label": "完成一组",
+      "when": { "key": "sets", "op": "lt", "value": { "param": "target" } },
+      "steps": [
+        { "op": "state.increment", "key": "sets", "value": 1 },
+        { "op": "log.append", "event": "set_done", "payload_keys": ["sets"] },
+        { "op": "timer.reset", "timer_id": "rest" },
+        {
+          "op": "timer.start",
+          "timer_id": "rest",
+          "when": { "key": "sets", "op": "lt", "value": { "param": "target" } }
+        },
+        {
+          "op": "alert.show",
+          "message": "{value} 组全部完成",
+          "param": "target",
+          "when": { "key": "sets", "op": "eq", "value": { "param": "target" } }
+        }
+      ]
+    },
+    "rest_done": {
+      "steps": [
+        { "op": "alert.show", "message": "休息结束，开始下一组" },
+        { "op": "log.append", "event": "rest_done", "payload_keys": ["sets"] }
+      ]
+    }
+  },
+  "events": { "timer.rest.finished": "rest_done" },
+  "input_bindings": { "primary": "complete_set" }
+}

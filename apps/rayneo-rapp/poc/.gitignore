@@ -1,0 +1,7 @@
+node_modules/
+build/
+.rapp/
+.DS_Store
+
+.agents/
+.codex/
