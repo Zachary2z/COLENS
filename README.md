@@ -1,6 +1,7 @@
 <h1 align="center">COLENS</h1>
 
 <p align="center">
+  <a href="https://zachary2z.github.io/COLENS/"><strong>观看产品演示 ↗</strong></a> ·
   <a href="#核心功能">核心功能</a> ·
   <a href="#产品架构">产品架构</a> ·
   <a href="#项目结构">项目结构</a> ·
