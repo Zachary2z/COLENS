@@ -1,92 +1,120 @@
-# COLENS
+<h1 align="center">COLENS</h1>
 
-**用自然语言为智能眼镜做小工具。需求变了，接着改，已经完成的进度可以保留。**
+<p align="center"><strong>用一句话定制眼镜应用，下一句接着改。</strong></p>
 
-COLENS 是一个面向 RayNeo 智能眼镜的个人助手原型。你可以在 Studio 里聊天、临时计时，也可以把经常要做的事变成一个能在镜片上操作的小应用。当前版本支持网页预览，镜端联调使用 RayNeo 官方 Lite 模拟器。
+<p align="center">
+  <a href="#核心功能">核心功能</a> ·
+  <a href="#产品架构">产品架构</a> ·
+  <a href="#项目结构">项目结构</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="ARCHITECTURE.md">架构导读</a>
+</p>
 
-[本地运行](#本地运行) · [架构与源码导读](ARCHITECTURE.md) · [离线示例](apps/server/examples/personal.mjs)
+COLENS 是一款面向智能眼镜的个人 AI 助手原型。它能在对话中回答问题、调用工具，也能根据你的习惯，把经常重复的操作做成眼镜应用。你可以在 Studio 里预览、修改和管理应用，再将选定的版本同步到 RayNeo 官方 Lite 模拟器。
 
-## 一个出门清单，改到一半会怎样？
+![COLENS Studio 工作台与 RayNeo 官方 Lite 模拟器的并排实录](.github/assets/colens-fitness.png)
 
-> 我出门老怕落东西。帮我做个出门清单吧，手机、钥匙、耳机、充电宝，拿一件勾一件。
+## 核心功能
 
-保存清单，点「同步到眼镜」，在 Lite 模拟器里勾掉「手机」。这时你想起来，还得带上门禁卡。
+**Studio 适合对话和调整，镜片适合快速查看和操作。** 用户在网页端描述需求、比较版本，镜片用单色绿光突出当前步骤、关键数字和可选动作，减少使用中反复查看手机的次数。
 
-> 把耳机移到第一项，手机后面加上门禁卡。其他顺序不变。
-
-先看修改预览，确认后再次同步。**手机从第一项移到了第二项，勾选跟着手机走。** 新增的门禁卡还没勾，进度从 1/4 变成 1/5。网页与镜端各自保留本端的进度。
-
-清单里的每件物品都有自己的标识。即使位置变了，运行时也能认出同一件物品。[查看状态迁移测试](packages/core/test/content.test.ts)
-
-## 什么时候值得做成应用？
-
-| 用户的需求 | COLENS 的处理方式 |
+| 功能 | 使用方式 |
 | --- | --- |
-| 「带显示的 AI 眼镜，坐地铁时能用来干嘛？」 | 在同一段对话中回答，允许接着追问。 |
-| 「换另一侧，这次拉伸 90 秒。」 | 启动一次计时。已确认的 40 秒默认偏好仍然有效。 |
-| 「给我做个手冲助手。闷蒸 30 秒，注水 45 秒，滴滤 60 秒。」 | 生成可以反复打开、切换步骤和计时的工具。 |
-| 「再加上相对湿度，气温也保留。」 | 在已有的天气应用上增加一个字段，保留已有指标。 |
-| 「做一个勇士队的小组件，只看对阵和比分。」 | 选择 NBA 数据源中的球队和字段。网页可刷新，镜端快照标明数据时间。 |
-| 反复组合使用同一组工具 | 在 Demo Lab 中用标注过的模拟历史验证主动建议。用户可以先试用，再决定是否保存。 |
+| 连续对话 | 在同一段对话中提问、追问或补充要求。助手结合上下文和当前应用理解后续指令，无需每次重新描述需求。 |
+| 临时工具 | 在对话卡片里暂停倒计时、调整计数或补充记事。一次性任务无需保存为应用。 |
+| 应用生成与复用 | 助手将计时、列表、文本和按键操作组合成手冲助手、出门清单、演讲提词器等应用。保存后可从「我的应用」或对话中再次打开。 |
+| 数据小组件 | 选择关注的城市或球队，按需显示信息。例如天气卡只看气温和湿度，NBA 卡只看对阵和比分。 |
+| 持续修改 | 在原应用上调整参数、顺序和内容。需要确认时，先预览改动再决定是否应用。清单重新排序后，勾选状态跟着原条目走。 |
+| 预览与同步 | 在网页里检查镜片布局，用鼠标或方向键试用。点击「同步到眼镜」后，Studio 会核对模拟器实际收到的版本。 |
 
-## 从对话到镜片
+### 助手如何适应个人习惯
 
-1. [Personal](apps/server/src/personal.ts) 结合当前对话、已确认偏好、已有应用和[可用能力](apps/server/src/capabilities.ts)，判断应当回答、调用工具、复用还是创建应用。
-2. [Builder](apps/server/src/agent.ts) 生成结构化应用配置。服务端检查[配置](packages/core/src/validate.ts)和[修改影响](apps/server/src/impact.ts)，需要确认的改动先展示差异。校验失败时保留原版。
-3. [共享运行时](packages/core/src/runtime.ts) 执行计时、列表和交互。[网页预览](apps/studio/src/components/WebHud.tsx)与[镜端应用](apps/rayneo-rapp/product/main.ts)分别处理显示、输入和存储。两端都只执行经过校验的配置。
+- **偏好记忆。** [个人偏好](apps/server/src/memory.ts)经确认后才会保存，随时可改或删除。比如默认拉伸 40 秒，今天说「这次换成 90 秒」，下次仍按 40 秒计时。
+- **主动建议。** 如果用户经常在计数和计时之间切换，助手可以[建议将两者合成一个工具](apps/server/src/proactive.ts)。用户可以先试用，再决定是否保存。Demo Lab 用独立的模拟历史和时钟复现这个过程。
 
-## 已经验证的范围
+## 产品架构
 
-- **Web Studio** 支持文字对话、临时工具、应用创建和修改，以及独立的 Demo Lab。
-- **RayNeo Emulator Lite** 已验证清单的两次投递、版本读回和进度保留。同步由用户发起。验证环境是官方模拟器，尚未在实体眼镜上验证。
-- **外部数据** 使用 Open-Meteo 和 BALLDONTLIE。镜端天气可在支持的配置中刷新，NBA 演示采用带时间的快照。比赛信息可能有延迟。
+**模型理解需求、设计应用，运行时在本地响应每一次操作。**
 
-## 本地运行
+[![COLENS 产品架构。Studio 将需求交给 Personal Agent，结合上下文与偏好选择直接响应或调用 App Builder。通过校验的配置在 Web HUD 和 RayNeo Lite 模拟器上由同一套 Core 执行。](.github/assets/colens-architecture.png)](.github/assets/colens-architecture.png)
 
-使用 [Node.js 24.24.0](.nvmrc)。在项目根目录打开两个终端。默认关闭付费模型和设备投递。
+**对话与决策。** [Personal Agent](apps/server/src/personal.ts) 结合[对话上下文](apps/server/src/conversation.ts)、偏好和当前应用，决定何时回答、使用[临时工具](apps/server/src/tools.ts)或打开已有应用。主动建议要等用户选择试用才会生成应用。
+
+**应用与版本。** [App Builder](apps/server/src/agent.ts) 根据[目标端能力](apps/server/src/capabilities.ts)组合布局、数据和按键动作。只改参数时可以跳过重新生成。两条路径都要经过[校验与试运行](packages/core/src/validate.ts)，必要时展示[版本差异](apps/server/src/impact.ts)供用户确认。检查失败时保留原版。
+
+**运行与同步。** 网页和镜端共用 [Core](packages/core/src/runtime.ts)，各自保存进度，更新时[迁移兼容状态](packages/core/src/update.ts)。用户手动同步后，服务端会[核对镜端收到的版本](apps/server/src/push.ts)。[数据小组件](packages/core/src/data.ts)按来源更新，天气可刷新，Lite 演示中的 NBA 比分采用带时间的快照。
+
+更多实现细节见[架构导读](ARCHITECTURE.md)。
+
+## 项目结构
+
+```text
+COLENS/
+├── apps/
+│   ├── studio/               Web 工作台
+│   │   └── src/components/   对话界面与 HUD 预览
+│   ├── server/               Agent 服务端
+│   │   └── src/              模型调度、记忆、工具与应用生成
+│   └── rayneo-rapp/          雷鸟眼镜应用
+│       └── product/          镜端渲染、交互与存储
+├── packages/
+│   └── core/                 双端共享核心
+│       ├── src/              应用协议、校验与运行时
+│       ├── fixtures/         应用配置示例
+│       └── test/             核心功能测试
+├── scripts/                  构建与设备联调
+├── docs/                     产品展示网站
+└── ARCHITECTURE.md           架构设计与实现说明
+```
+
+项目用 TypeScript 编写，前端使用 React，服务端使用 Fastify 和 SQLite。
+
+源码入口包括 [Studio 工作台](apps/studio/src/App.tsx)、[服务端接口](apps/server/src/http.ts)、[应用配置](packages/core/src/schema.ts)、[Web HUD](apps/studio/src/components/WebHud.tsx) 和 [Lite 镜端](apps/rayneo-rapp/product/main.ts)。
+
+## 快速开始
+
+在仓库根目录使用 [Node.js 24.24.0](.nvmrc)。先试一个无需密钥或眼镜的离线示例。
 
 ```sh
-# 终端一
 npm ci
-npm run dev:server
-```
-
-```sh
-# 终端二
-npm run dev:studio
-```
-
-打开 [本地 Studio](http://127.0.0.1:5173/)。要通过对话创建应用，请先按下方说明启用模型。
-
-**没有密钥也能试工具。** 安装依赖后，以下命令会在内存中完成计时、暂停、恢复、计数和追加记事，并打印最终状态。它直接调用工具，不请求模型，也不写入应用库。
-
-```sh
 npm run build:core
 node apps/server/examples/personal.mjs
 ```
 
+终端会显示倒计时暂停与恢复、计数从 3 变成 4，以及两条记事。[这个示例](apps/server/examples/personal.mjs)直接调用工具，数据只保留在内存里。
+
 <details>
-<summary>启用真实对话和可选数据源</summary>
+<summary><strong>打开 Studio，使用自然语言创建应用</strong></summary>
 
-在本机将 [.env.example](.env.example) 复制为 `.env`，填写自己的服务端密钥并按需设置 `LF_MODEL_LIMIT`。默认值为 0。正整数表示本次服务进程允许的模型请求总次数，一条消息可能发起多次请求。真实请求可能产生费用。
+在两个终端分别运行 `npm run dev:server` 和 `npm run dev:studio`，然后打开 [Studio](http://127.0.0.1:5173/)。默认关闭模型调用和设备投递。
 
-用下列命令代替终端一的 `npm run dev:server`。
+要让助手理解自然语言，请将 [.env.example](.env.example) 复制为本地 `.env`，填写服务端的 `DASHSCOPE_API_KEY`，并将 `LF_MODEL_LIMIT` 从 0 改为正整数。这个数字限制本次服务进程的模型请求总数，一条消息可能发起多次计费请求。请勿提交密钥。
+
+用下面的命令**替代**第一个终端的 `npm run dev:server`，第二个终端保持运行。
 
 ```sh
 npm run build:core
 node --env-file=.env apps/server/src/main.ts
 ```
 
-需要 NBA 数据时，在本机设置 `LF_NBA_WEB=1` 并提供 `BALLDONTLIE_API_KEY`，重启服务后可在 [本机健康检查](http://127.0.0.1:8787/api/health) 查看 `data_delivery` 中是否有 `bdl-nba`。密钥只由服务端读取。
-
-镜端联调另外需要官方 SDK、开发签名和配对宿主。仓库提供适配源码、依赖声明和离线测试，不含安装包、签名材料或配对信息。
+试着输入「做一个出门清单，放上手机、钥匙、耳机」。勾选手机后，再说「把钥匙放第一，最后加上门禁卡」。确认修改后，检查手机是否仍然勾着。
 
 </details>
 
 <details>
-<summary>运行离线测试与构建</summary>
+<summary><strong>数据源、Demo Lab 与设备支持</strong></summary>
 
-本地 TLS 测试使用 OpenSSL 3。工具链里的 `@lensforge` 是项目沿用的内部包名。
+- **天气**使用 Open-Meteo。可用城市与天气字段见[数据目录](packages/core/src/data.ts)。
+- **NBA** 在网页端需配置 `LF_NBA_WEB=1` 和 `BALLDONTLIE_API_KEY`。重启服务，在[本地健康检查](http://127.0.0.1:8787/api/health)的 `data_delivery` 中确认 `bdl-nba` 可用。
+- **Demo Lab** 可从 Studio 右上角的「⋯」菜单打开。模拟区与正式数据隔离，禁用设备投递。
+- **镜端验证**使用 RayNeo 官方 Lite 模拟器，尚未验证实体眼镜。联调需要官方 SDK、开发签名和配对宿主。仓库不含 SDK 安装包、签名或配对凭据。
+
+</details>
+
+<details>
+<summary><strong>运行测试与构建</strong></summary>
+
+安装依赖后执行以下命令。本地 TLS 测试需要 OpenSSL 3。`@lensforge` 是仓库沿用的内部包名。
 
 ```sh
 npm run typecheck
@@ -95,7 +123,5 @@ node --test apps/studio/test/*.test.ts
 node --test apps/rayneo-rapp/poc/test/*.test.mjs
 npm run build
 ```
-
-[静态展示页](docs/index.html)与 Studio 独立。当前仓库保留了展示页布局和示意动画，尚未接入操作实录。要使用真实助手，请运行上方的本地服务。
 
 </details>
