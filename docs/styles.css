@@ -154,7 +154,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   position: relative;
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 26px;
   height: 100%;
 }
 
@@ -163,8 +163,9 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
-  color: var(--ink-muted);
+  font-size: 14px;
+  font-weight: 450;
+  color: var(--ink-secondary);
   padding: 6px 2px;
   transition: color 0.25s ease;
   white-space: nowrap;
@@ -172,8 +173,8 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 
 .nav-link .num {
   font-family: var(--font-mono);
-  font-size: 11px;
-  opacity: 0.7;
+  font-size: 12px;
+  opacity: 0.85;
 }
 
 .nav-link:hover,
@@ -271,8 +272,8 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 }
 
 .vernier-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--opt-green-ink);
   box-shadow: 0 0 6px var(--opt-green-glow);
@@ -284,20 +285,44 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 .vernier-item.active .vernier-dot { opacity: 1; transform: scale(1); }
 
 .vernier-tick {
-  width: 12px;
-  height: 1px;
+  width: 16px;
+  height: 1.5px;
   background: var(--hairline-strong);
   transition: width 0.3s var(--ease-optic), background-color 0.25s ease;
 }
 
-.vernier-item.active .vernier-tick { width: 24px; background: var(--ink); }
-.vernier-item:hover .vernier-tick { width: 20px; background: var(--ink-secondary); }
+.vernier-item.active .vernier-tick { width: 26px; background: var(--ink); }
+.vernier-item:hover .vernier-tick { width: 22px; background: var(--ink-secondary); }
 
 /* =========================================================================
    首屏封面 (Hero)
    ========================================================================= */
-.hero { padding: 86px 0 68px; position: relative; }
-.hero-inner { will-change: transform, opacity; transition: opacity 120ms linear; }
+.hero {
+  min-height: calc(100vh - 65px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  position: relative;
+  overflow: hidden;
+}
+.hero > .container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.hero-inner {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 48px 0 36px;
+  will-change: transform, opacity;
+  transition: opacity 120ms linear;
+}
+.hero-main {
+  margin: auto 0;
+  padding-bottom: 24px;
+}
 
 .hero-kicker {
   display: inline-flex;
@@ -327,15 +352,16 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 .hero-title {
   font-family: var(--font-serif);
   font-weight: 400;
-  font-size: clamp(36px, 5vw, 60px);
+  font-size: clamp(36px, 4.5vw, 60px);
   line-height: 1.12;
   letter-spacing: -0.015em;
   color: var(--ink);
   margin: 0 0 22px;
-  max-width: 920px;
+  max-width: 1020px;
 }
 
 .hero-title em { font-style: italic; color: var(--ink-secondary); }
+.hero-title .nowrap { white-space: nowrap; }
 
 .hero-subtitle {
   font-family: var(--font-serif);
@@ -346,32 +372,56 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   color: var(--ink-secondary);
   max-width: 760px;
   margin: 0 0 34px;
+  text-wrap: pretty;
 }
 
 .hero-subtitle .dot-sep { color: var(--ink-muted); margin: 0 6px; opacity: 0.65; }
-.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 44px; }
+.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 0; }
+.hero-cta .btn-paper-primary:hover .arrow { transform: translateY(2px); }
 
 .hero-index {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 22px;
+  justify-content: space-between;
+  gap: 12px 24px;
   padding-top: 22px;
   border-top: 1px solid var(--hairline);
-  font-size: 13px;
-  color: var(--ink-muted);
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.hero-index-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
 }
 
 .hero-index a { display: inline-flex; align-items: center; gap: 6px; transition: color 0.2s ease; }
 .hero-index a:hover { color: var(--ink); }
-.hero-index .idx-num { font-family: var(--font-mono); font-size: 11px; color: var(--opt-green-ink); }
+.hero-index .idx-num { font-family: var(--font-mono); font-size: 11.5px; color: var(--opt-green-ink); }
 .hero-index .idx-dot { color: var(--hairline-strong); }
+.hero-scroll-cue {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.hero-scroll-cue .arrow {
+  display: inline-block;
+  transition: transform 0.22s var(--ease-out);
+}
+.hero-scroll-cue:hover .arrow {
+  transform: translateY(2px);
+}
 
 /* =========================================================================
    展区通用结构：钢笔画线 + 滚屏光学景深聚焦
    ========================================================================= */
 .exhibit {
-  padding: 68px 0 76px;
+  padding: 56px 0 68px;
+  scroll-margin-top: 20px;
   position: relative;
   transition: opacity 0.45s var(--ease-out);
 }
@@ -385,7 +435,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   transform-origin: left center;
   transform: scaleX(0);
   transition: transform 0.65s var(--ease-optic);
-  margin-bottom: 28px;
+  margin-bottom: 20px;
 }
 
 .exhibit.is-revealed .exhibit-rule { transform: scaleX(1); }
@@ -395,14 +445,14 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   align-items: flex-end;
   justify-content: space-between;
   gap: 24px;
-  margin-bottom: 26px;
+  margin-bottom: 18px;
   opacity: 0;
   transform: translateY(12px);
   transition: opacity 0.55s var(--ease-out) 80ms, transform 0.55s var(--ease-out) 80ms;
 }
 
 .exhibit.is-revealed .exhibit-header { opacity: 1; transform: translateY(0); }
-.exhibit-heading-group { max-width: 680px; }
+.exhibit-heading-group { max-width: 700px; }
 
 .exhibit-meta {
   display: flex;
@@ -443,10 +493,11 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   font-family: var(--font-serif);
   font-weight: 400;
   font-size: 15px;
-  line-height: 1.92;
+  line-height: 1.85;
   letter-spacing: 0.025em;
   color: var(--ink-secondary);
   margin: 0;
+  text-wrap: pretty;
 }
 
 /* 方案 A：标题行右侧无框轻衬线场景切换 + 1.5px 滑动下划线 */
@@ -1267,6 +1318,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   line-height: 1.92;
   color: var(--ink-secondary);
   margin: 0;
+  text-wrap: pretty;
 }
 
 .site-footer { border-top: 1px solid var(--hairline); padding: 36px 0 54px; }
@@ -1291,7 +1343,10 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 @media (max-width: 960px) {
   :root { --gutter: 18px; }
   .nav-links { display: none; }
-  .hero { padding: 52px 0 44px; }
+  .hero { min-height: auto; display: block; padding: 0; }
+  .hero-inner { padding: 48px 0 36px; gap: 32px; }
+  .hero-main { margin: 0; padding-bottom: 0; }
+  .hero-index .hero-scroll-cue { display: none; }
   .exhibit { padding: 46px 0 52px; }
   .exhibit.is-dimmed { opacity: 1; }
 
@@ -1373,7 +1428,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 .film-window video { cursor: pointer; }
 .solo-viewport, .workbench-frame .film-window {
   aspect-ratio: 148 / 93;
-  max-height: max(64vh, 100vh - 190px);
+  max-height: clamp(380px, calc(100vh - 348px), 660px);
 }
 .emu-frame .film-window { flex: 1; min-height: 200px; }
 .film-action:not([hidden]) {
@@ -1391,6 +1446,9 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   white-space: nowrap;
 }
 @media (min-width: 961px) {
+  .solo-viewport, .workbench-frame .film-window {
+    max-height: max(64vh, 100vh - 190px);
+  }
   .theater-shell:not(:fullscreen) .theater-grid {
     grid-template-columns: minmax(0, 1fr) clamp(40px, 3.4vw, 48px) clamp(284px, 27%, 360px);
   }
@@ -1410,6 +1468,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 .theater-rail {
   --progress: var(--opt-green-ink);
   --track: rgba(24,23,21,.16);
+  --track-hover: rgba(24,23,21,.28);
   --hover: rgba(24,23,21,.055);
   --foreground: var(--ink);
   --secondary: var(--ink-secondary);
@@ -1418,29 +1477,47 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   grid-template-columns: minmax(0,1fr) auto;
   align-items: center;
   gap: clamp(18px,2.1vw,32px);
-  margin-top: 18px;
-  padding: 0 1px 10px;
+  margin-top: 14px;
+  padding: 0 1px 6px;
   border: 0;
   border-radius: 0;
   background: none;
   color: var(--secondary);
 }
 .rail-segments { gap: 10px; }
-.rail-seg-btn { min-width: 0; gap: 8px; }
+.rail-seg-btn { min-width: 0; gap: 6px; padding: 0; cursor: default; }
+.rail-seg-hit {
+  display: block;
+  width: 100%;
+  padding: 8px 0 6px;
+  margin: -8px 0 -4px;
+  cursor: pointer;
+  touch-action: none;
+}
 .rail-seg-track {
   display: block;
   position: relative;
   height: 3px;
   background: var(--track);
+  transition: background-color 0.18s ease;
+}
+.rail-seg-hit:hover .rail-seg-track,
+.rail-segments.is-scrubbing .rail-seg-track {
+  background: var(--track-hover);
 }
 .rail-seg-fill { display: block; background: var(--progress); box-shadow: none; }
+.rail-segments.is-scrubbing .rail-seg-fill { transition: none; }
 .rail-seg-label, .rail-seg-btn.done .rail-seg-label {
   color: var(--secondary);
   font-size: 11px;
   gap: 6px;
+  text-align: left;
+  width: 100%;
+  padding: 1px 0;
+  cursor: pointer;
 }
 .rail-seg-label .seg-text { display: inline; font: 12px/1.45 var(--font-sans); }
-.rail-seg-btn:hover .rail-seg-label { color: var(--foreground); }
+.rail-seg-label:hover, .rail-seg-btn:hover .rail-seg-label { color: var(--foreground); }
 .rail-seg-btn.active .rail-seg-label { color: var(--progress); font-weight: 600; }
 .rail-seg-btn.active .seg-text { font-weight: 600; }
 .rail-controls { padding-top: 0; gap: 14px; font-size: 12px; }
@@ -1456,6 +1533,16 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   white-space: nowrap;
 }
 .rail-mini-btn[data-play-btn] { border-color: var(--line); width: 66px; margin-right: 5px; }
+.rail-mini-btn[data-replay-btn].is-finished {
+  color: var(--progress);
+  border-color: rgba(22, 122, 68, 0.42);
+  background: rgba(22, 122, 68, 0.08);
+}
+.theater-shell:fullscreen .rail-mini-btn[data-replay-btn].is-finished {
+  color: var(--opt-green);
+  border-color: rgba(57, 255, 136, 0.42);
+  background: rgba(57, 255, 136, 0.12);
+}
 .rail-mini-btn:hover { background: var(--hover); color: var(--foreground); border-color: currentColor; }
 .rail-controls [data-time-readout] { padding-left: 18px; border-left: 1px solid var(--line); white-space: nowrap; }
 .theater-rail button:focus-visible { outline: 2px solid var(--progress); outline-offset: -2px; }
@@ -1492,6 +1579,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 .theater-shell:fullscreen .theater-rail {
   --progress: var(--opt-green);
   --track: var(--hw-border-strong);
+  --track-hover: rgba(255, 255, 255, 0.30);
   --hover: var(--hw-surface);
   --foreground: var(--hw-text);
   --secondary: var(--hw-muted);
