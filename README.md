@@ -12,15 +12,12 @@
 </p>
 
 <p align="center">
-  <a href="https://zachary2z.github.io/COLENS/"><strong>观看产品演示 ↗</strong></a>　·　
-  <a href="#核心功能">核心功能</a>　·　
-  <a href="#产品架构">产品架构</a>　·　
-  <a href="#能力扩展">能力扩展</a>　·　
-  <a href="#项目结构">项目结构</a>　·　
+  <a href="https://zachary2z.github.io/COLENS/"><strong>观看产品演示 ↗</strong></a>　·
+  <a href="ARCHITECTURE.md">架构导读</a>　·
   <a href="#快速开始">快速开始</a>
 </p>
 
-[![COLENS Studio 工作台与 RayNeo 官方 Lite 模拟器的并排实录，点击观看产品演示](.github/assets/colens-fitness.png)](https://zachary2z.github.io/COLENS/)
+![COLENS Studio 工作台与 RayNeo 官方 Lite 模拟器的并排实录](.github/assets/colens-fitness.png)
 
 ## 核心功能
 
@@ -64,37 +61,48 @@ COLENS 是面向智能眼镜的个人 AI 助手原型。临时任务可以在对
   </tbody>
 </table>
 
-### 助手如何适应个人习惯
+### 偏好记忆与主动建议
 
-**记住偏好**　助手按用途保存你确认过的[个人偏好](apps/server/src/memory.ts)，你可以随时修改或删除。临时要求只对当次生效。比如拉伸默认 40 秒，今天说「这次换成 90 秒」，下次仍按 40 秒计时。
+**记住你确认的偏好**　如果你把拉伸的默认时长设为 40 秒，今天说「这次换成 90 秒」，下次仍按 40 秒计时。你可以随时修改或删除已保存的偏好。
 
-**主动建议**　助手会参考你描述的目标和困难。Studio 也会记录成功执行的临时工具操作，找出[重复出现的组合](apps/server/src/evidence.ts)。如果你经常在计数后启动倒计时，模型会判断[是否值得把两步合成一个应用](apps/server/src/proactive.ts)。你可以先试用，再决定是否保存。
+**从对话中理解目标**　即使第一次使用，你说「答辩只有 8 分钟，我总要低头看手机」，助手也可以建议把剩余时间放到镜片上。
 
-> [观看主动建议演示 ↗](https://zachary2z.github.io/COLENS/#fig-05)　Demo Lab 用独立时钟和模拟历史复现重复操作，沿用日常使用中的建议逻辑。
+**从重复操作中发现需求**　如果你经常在记完一组训练后开启倒计时，服务端会从成功执行的临时工具记录中找出这个组合。等 Studio 空闲时，Personal Agent 再判断是否值得把两步合成一个应用。你可以先试用，再决定是否保存。
+
+> [观看主动建议演示 ↗](https://zachary2z.github.io/COLENS/#fig-05)　Demo Lab 用独立时钟和模拟历史复现跨天操作，沿用日常使用中的建议逻辑。
+
+### 跨场景主动建议（规划中）
+
+假设你连续几天早上都查了 76 人的比分。下次打开 Studio 时，助手可以问你「要把现有的 NBA 比分卡切到 76 人，先看看效果吗？」如果这几次查询都来自后台自动刷新，助手就保持安静。
+
+计划把主动建议从临时工具扩展到数据查询、应用使用和镜片交互。后台定期分析**用户可能需要什么**，助手结合当下的任务判断**什么时候适合开口**。
+
+1. **记录主动操作**　沿用事件日志，记录操作的来源、时间、对象和结果，排除自动刷新、系统重试和模拟数据。眼镜端回传还需确认设备支持并获得用户授权。
+2. **整理行为库**　Behavior Agent 用轻量模型定期整理新增记录，识别跨天习惯和常用工具组合。推断保留依据和时间范围，可修正或失效。只有用户明确设定或确认的偏好才进入记忆库。
+3. **选择时机**　打开 Studio、完成操作或转为空闲时，Personal Agent 结合行为摘要、偏好和当前任务判断是否开口。优先复用已有应用，需要修改或新建时，等用户同意试用再交给 Builder。
+4. **根据反馈调整**　用户忙时不打断，拒绝或暂缓后避免重复提醒。结合采纳后的实际使用判断建议是否有用。用户可以查看依据、关闭记录或删除相关数据。
 
 ## 产品架构
 
 **模型负责设计应用，Core 负责在本地执行。** 两者通过一份结构化的应用配置衔接。用户可以用对话修改应用，日常的勾选、翻页和计时无需逐次请求模型。
 
-[![COLENS 产品架构。Studio 将需求交给 Personal Agent，结合上下文与偏好选择直接响应或调用 App Builder。通过校验的配置在 Web HUD 和 RayNeo Lite 模拟器上由同一套 Core 执行。](.github/assets/colens-architecture.png)](.github/assets/colens-architecture.png)
+![COLENS 产品架构。Studio 将需求交给 Personal Agent，结合上下文与偏好选择直接响应或调用 App Builder。通过校验的配置在 Web HUD 和 RayNeo Lite 模拟器上由同一套 Core 执行。](.github/assets/colens-architecture.png)
 
-1. **理解需求**　[Personal Agent](apps/server/src/personal.ts) 结合上下文、偏好和当前应用，决定直接回答、调用临时工具、打开已有应用，或委托 Builder 创建和修改应用。
-2. **生成与校验**　[App Builder](apps/server/src/agent.ts) 设计布局与交互。简单的参数修改可以直接更新配置。两条路径都要经过[校验与试运行](packages/core/src/validate.ts)，必要时由用户确认差异，失败时保留原版。
-3. **本地运行**　[Core](packages/core/src/runtime.ts) 根据应用配置处理输入、更新状态，输出镜片要显示的内容。Web HUD 和 Lite 分别渲染并保存进度，升级时迁移兼容状态。
-
-[架构导读 · 一次修改如何保留原有进度 →](ARCHITECTURE.md)
+1. **理解需求**　Personal Agent 结合上下文、偏好和当前应用，决定直接回答、调用临时工具、打开已有应用，或委托 Builder 创建和修改应用。
+2. **生成与校验**　App Builder 设计布局与交互。简单的参数修改可以直接更新配置。两条路径都要经过校验与试运行，必要时由用户确认差异，失败时保留原版。
+3. **本地运行**　Core 根据应用配置处理输入、更新状态，输出镜片要显示的内容。Web HUD 和 Lite 分别渲染并保存进度，升级时迁移兼容状态。
 
 ## 能力扩展
 
-**应用配置把功能设计和设备适配分开。** 服务端根据[目标端的能力](apps/server/src/capabilities.ts)筛选可用的组件、布局和动作，Builder 将它们组合成应用配置 `AppConfig`。Core 处理按键与计时，输出统一的视图结构 `HudView`。Web 和 Lite 分别绘制界面，再把鼠标、键盘或表冠操作转换为 Core 能识别的输入。
+**应用配置把功能设计和设备适配分开。** 服务端根据目标端的能力筛选可用的组件、布局和动作，Builder 将它们组合成应用配置 `AppConfig`。Core 处理按键与计时，输出统一的视图结构 `HudView`。Web 和 Lite 分别绘制界面，再把鼠标、键盘或表冠操作转换为 Core 能识别的输入。
 
-例如，[健身助手](packages/core/fixtures/fitness.json)在组间启动休息倒计时，[手冲助手](packages/core/fixtures/coffee.json)按冲泡步骤切换时长。两者共用[能力目录](packages/core/src/contracts.ts)里的计时组件，差别在于什么时候启动、时长取自哪里。
+例如，健身助手在组间启动休息倒计时，手冲助手按冲泡步骤切换时长。两者共用能力目录里的计时组件，差别在于什么时候启动、时长取自哪里。
 
 ### 天气和比分如何共用一个数据组件
 
-1. **声明可用字段**　[数据目录](packages/core/src/data.ts)定义查询条件、字段、单位和刷新策略。助手据此选择要显示的字段。
+1. **声明可用字段**　数据目录定义查询条件、字段、单位和刷新策略。助手据此选择要显示的字段。
 
-2. **统一数据格式**　[天气适配器](apps/server/src/publicData.ts)按城市查询 Open-Meteo，[赛事适配器](apps/server/src/nba.ts)按球队查询 BALLDONTLIE。两者将结果转换成统一的数据快照 `DataSnapshot`，记录查询对象、字段值和时间。
+2. **统一数据格式**　天气适配器按城市查询 Open-Meteo，赛事适配器按球队查询 BALLDONTLIE。两者将结果转换成统一的数据快照 `DataSnapshot`，记录查询对象、字段值和时间。
 
 3. **复用显示逻辑**　Core 读取选定字段，处理单位、缺失值和过期状态。镜片组件无需了解各家 API 的返回格式。
 
@@ -114,7 +122,7 @@ COLENS 是面向智能眼镜的个人 AI 助手原型。临时任务可以在对
     </tr>
     <tr>
       <td align="center"><strong>对话工具</strong></td>
-      <td>定义<a href="packages/core/src/personal.ts">工具指令</a>，实现<a href="apps/server/src/tools.ts">服务端操作</a>和卡片交互</td>
+      <td>定义工具指令，实现服务端操作和卡片交互</td>
       <td>对话上下文、版本检查和操作记录</td>
     </tr>
     <tr>
@@ -124,7 +132,7 @@ COLENS 是面向智能眼镜的个人 AI 助手原型。临时任务可以在对
     </tr>
     <tr>
       <td align="center"><strong>镜片组件</strong></td>
-      <td>扩展<a href="packages/core/src/schema.ts">组件协议</a>与校验规则，补充 Core 输出和各端渲染</td>
+      <td>扩展组件协议与校验规则，补充 Core 输出和各端渲染</td>
       <td>对话决策、版本管理和已有输入机制</td>
     </tr>
     <tr>
@@ -140,7 +148,7 @@ COLENS 是面向智能眼镜的个人 AI 助手原型。临时任务可以在对
 
 以下是接入方案，当前版本尚未提供空气质量数据或趋势图。
 
-**显示当前读数**　开发者登记城市、AQI 和 PM2.5 浓度，接入[服务端查询](apps/server/src/http.ts)并校验数据与时间。按目标端开放网页预览、镜端快照或前台刷新，补充[数据契约测试](apps/server/test/data-contract.test.ts)。接入完成后，从只看 AQI 改为同时看 PM2.5，只需调整应用配置。
+**显示当前读数**　开发者登记城市、AQI 和 PM2.5 浓度，接入服务端查询并校验数据与时间。按目标端开放网页预览、镜端快照或前台刷新，补充数据契约测试。接入完成后，从只看 AQI 改为同时看 PM2.5，只需调整应用配置。
 
 **显示过去 24 小时的趋势**　现有数据组件一次显示一个字段。要绘制曲线，还需获取时间序列，定义曲线组件的输入和显示规则，并在 Web 与 Lite 分别实现和验证绘制效果。
 
@@ -169,11 +177,9 @@ COLENS/
 └── ARCHITECTURE.md           架构设计与实现说明
 ```
 
-[Studio 工作台](apps/studio/src/App.tsx)　·　[服务端接口](apps/server/src/http.ts)　·　[共享核心](packages/core/src/index.ts)　·　[Web HUD](apps/studio/src/components/WebHud.tsx)　·　[Lite 镜端](apps/rayneo-rapp/product/main.ts)
-
 ## 快速开始
 
-在仓库根目录使用 [Node.js 24.24.0](.nvmrc)。先试一个无需密钥或眼镜的离线示例。
+使用 Node.js 24.24.0，在仓库根目录试一个无需密钥或眼镜的离线示例。
 
 ```sh
 npm ci
@@ -181,14 +187,14 @@ npm run build:core
 node apps/server/examples/personal.mjs
 ```
 
-终端会显示倒计时暂停与恢复、计数从 3 变成 4，以及两条记事。[这个示例](apps/server/examples/personal.mjs)直接调用工具，数据只保留在内存里。
+终端会显示倒计时暂停与恢复、计数从 3 变成 4，以及两条记事。这个示例直接调用工具，数据只保留在内存里。
 
 <details>
 <summary><strong>打开 Studio，使用自然语言创建应用</strong></summary>
 
 在两个终端分别运行 `npm run dev:server` 和 `npm run dev:studio`，然后打开 [Studio](http://127.0.0.1:5173/)。默认关闭模型调用和设备投递。
 
-要让助手理解自然语言，请将 [.env.example](.env.example) 复制为本地 `.env`，填写服务端的 `DASHSCOPE_API_KEY`，并将 `LF_MODEL_LIMIT` 从 0 改为正整数。这个数字限制本次服务进程的模型请求总数，一条消息可能发起多次计费请求。请勿提交密钥。
+要让助手理解自然语言，请将 `.env.example` 复制为本地 `.env`，填写服务端的 `DASHSCOPE_API_KEY`，并将 `LF_MODEL_LIMIT` 从 0 改为正整数。这个数字限制本次服务进程的模型请求总数，一条消息可能发起多次计费请求。请勿提交密钥。
 
 用下面的命令**替代**第一个终端的 `npm run dev:server`，第二个终端保持运行。
 
@@ -204,8 +210,8 @@ node --env-file=.env apps/server/src/main.ts
 <details>
 <summary><strong>数据源、Demo Lab 与设备支持</strong></summary>
 
-- **数据能力**默认关闭。当前[服务端入口](apps/server/src/main.ts)需要同时配置 `LF_SYNC=b1` 和 `LF_FOCUS_PROFILE=studio-b1-data-v1` 才会开放数据组件。B1 同时启用设备投递入口，仅在准备联调时开启。重启后查看[本地健康检查](http://127.0.0.1:8787/api/health)中的 `data_delivery`。
-- **天气**使用 Open-Meteo，支持前台刷新。可用城市与字段见[数据目录](packages/core/src/data.ts)。
+- **数据能力**默认关闭。同时配置 `LF_SYNC=b1` 和 `LF_FOCUS_PROFILE=studio-b1-data-v1` 才会开放数据组件。B1 同时启用设备投递入口，仅在准备联调时开启。重启后检查 `http://127.0.0.1:8787/api/health` 返回的 `data_delivery`。
+- **天气**使用 Open-Meteo，支持前台刷新。可用城市与字段见 `packages/core/src/data.ts`。
 - **NBA** 还需配置 `LF_NBA_WEB=1` 和服务端的 `BALLDONTLIE_API_KEY`。默认仅网页可用。Lite 演示使用 `LF_NBA_SNAPSHOT=1`，比分以同步时的快照为准，更新需重新同步。
 - **Demo Lab** 可从 Studio 右上角的「⋯」菜单打开。模拟区与正式数据隔离，禁用设备投递。
 - **镜端验证**使用 RayNeo 官方 Lite 模拟器，尚未验证实体眼镜。联调需要官方 SDK、开发签名和配对宿主。仓库不含 SDK 安装包、签名或配对凭据。

@@ -8,9 +8,9 @@ window.SITE_CONFIG = {
         "key": "chat",
         "label": "自然聊天",
         "studio": {
-          "video": "./assets/chat.mp4",
-          "poster": "./assets/chat.webp",
-          "duration": 28.88
+          "video": "./assets/chat.mp4?v=f48382bf99",
+          "poster": "./assets/chat.webp?v=bf11c7ed02",
+          "duration": 39.75
         },
         "steps": [
           [
@@ -18,12 +18,16 @@ window.SITE_CONFIG = {
             "深圳去哪玩"
           ],
           [
-            8,
+            3.75,
             "查看建议"
           ],
           [
-            17,
+            7.916667,
             "追问香港"
+          ],
+          [
+            11.333333,
+            "联网搜索"
           ]
         ]
       },
