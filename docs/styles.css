@@ -194,11 +194,56 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 
 .nav-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 
+@media (min-width: 961px) {
+  .nav-inner { display: grid; grid-template-columns: 1fr auto 1fr; }
+  .nav-inner .brand { justify-self: start; }
+  .nav-actions { justify-self: end; }
+}
+
+.address-copy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  white-space: nowrap;
+  font: 400 13px/20px var(--font-sans);
+  letter-spacing: -0.01em;
+  color: var(--ink-secondary);
+}
+.address-copy svg, .btn-paper .arrow {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.address-copy svg { color: var(--ink-muted); }
+.address-copy:hover, .address-copy:hover svg { color: var(--opt-green-ink); }
+.address-copy:focus-visible { outline: 2px solid var(--opt-green-ink); outline-offset: 3px; }
+.address-copy [data-email-address] { user-select: text; }
+.copy-notice {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  background: var(--ink);
+  color: var(--paper-bg);
+  font: 400 12px/18px var(--font-sans);
+  border-radius: 6px;
+  pointer-events: none;
+}
+.copy-notice:not(:empty) { padding: 4px 10px; }
+
 .btn-paper {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
+  justify-content: center;
+  height: 40px;
+  line-height: 20px;
+  white-space: nowrap;
+  gap: 8px;
+  padding: 0 16px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
@@ -214,7 +259,7 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   border-color: var(--ink);
 }
 
-.btn-paper .arrow { display: inline-block; transition: transform 0.22s var(--ease-out); }
+.btn-paper .arrow { width: 14px; height: 14px; transition: transform 0.22s var(--ease-out); }
 .btn-paper:hover .arrow { transform: translate(2px, -2px); }
 
 .btn-paper-primary {
@@ -1335,7 +1380,9 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 
 .footer-brand { display: inline-flex; align-items: center; gap: 10px; }
 .footer-links { display: flex; align-items: center; gap: 18px; font-family: var(--font-mono); font-size: 12px; }
-.footer-links a:hover, .footer-links button:hover { color: var(--ink); }
+.footer-links a:hover { color: var(--ink); }
+.footer-links .address-copy { font: 400 12.5px/20px var(--font-mono); letter-spacing: -0.015em; }
+.footer-links .copy-notice { top: auto; bottom: calc(100% + 6px); }
 
 /* =========================================================================
    移动端完整适配 (<= 960px, 覆盖 390px 竖屏)
@@ -1565,7 +1612,19 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
   .rail-controls [data-time-readout] { padding: 0; border: 0; font-size: 11px; }
 }
 @media (max-width: 600px) {
+  .rail-mini-btn, .rail-mini-btn[data-play-btn] { min-height: 26px; }
   .rail-seg-label .seg-text { font-size: 11px; }
+}
+@media (max-width: 390px) {
+  .nav-inner { gap: 8px; }
+  .nav-actions .address-copy { font-size: 12px; gap: 5px; }
+}
+@media (max-width: 370px) {
+  .hero-cta { gap: 8px; }
+  .hero-cta .btn-paper { gap: 4px; padding-inline: 10px; }
+}
+@media (max-width: 345px) {
+  .nav-actions .address-copy svg { display: none; }
 }
 @media (max-width: 350px) {
   .rail-mini-btn, .rail-mini-btn[data-play-btn] { padding: 0 4px; }

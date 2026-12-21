@@ -93,9 +93,7 @@
       </nav>
 
       <div class="nav-actions">
-        <a class="btn-paper" id="navGithubBtn" href="https://github.com/Zachary2z/COLENS" target="_blank" rel="noopener noreferrer">
-          GitHub <span class="arrow">↗</span>
-        </a>
+        <button type="button" class="address-copy" data-copy-email title="复制邮箱"></button>
       </div>
     </div>
   </header>
@@ -121,14 +119,13 @@
 
             <div class="hero-cta">
               <a class="btn-paper btn-paper-primary" href="#fig-01">
-                观看产品演示 <span class="arrow" aria-hidden="true">↓</span>
+                观看产品演示
+                <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
               </a>
               <a class="btn-paper" id="heroGithubBtn" href="https://github.com/Zachary2z/COLENS" target="_blank" rel="noopener noreferrer">
-                查看 GitHub 源码 <span class="arrow">↗</span>
+                查看 GitHub 源码
+                <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 18.5 18.5 5.5m-11 0h11v11"/></svg>
               </a>
-              <button type="button" class="btn-paper" id="copyEmailBtn" data-copy-email>
-                复制联系邮箱
-              </button>
             </div>
           </div>
 
@@ -279,10 +276,19 @@
       </div>
       <div class="footer-links">
         <a id="footerGithubLink" href="https://github.com/Zachary2z/COLENS" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-        <button type="button" data-copy-email id="footerCopyEmail">Email</button>
+        <button type="button" class="address-copy" data-copy-email title="复制邮箱"></button>
       </div>
     </div>
   </footer>
+
+  <template id="emailContent">
+    <span data-email-address></span>
+    <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="8" y="8" width="13" height="13" rx="2.3"/>
+      <path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/>
+    </svg>
+    <span class="copy-notice" role="status"></span>
+  </template>
 
   <!-- 零构建标准脚本加载：支持本地 file:// 双击直接预览，无需 Vite/服务器 -->
   <script src="./config.js"></script>

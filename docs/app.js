@@ -9,9 +9,9 @@
   if (!CFG) return;
 
   /* -----------------------------------------------------------------------
-     1. 站点元信息绑定 & 邮箱原地变形复制
+     1. 站点元信息与邮箱复制
      ----------------------------------------------------------------------- */
-  ["navGithubBtn", "heroGithubBtn", "footerGithubLink"].forEach((id) => {
+  ["heroGithubBtn", "footerGithubLink"].forEach((id) => {
     const el = document.getElementById(id);
     if (el && CFG.githubUrl) el.href = CFG.githubUrl;
   });
@@ -21,25 +21,30 @@
     footerAuthor.textContent = `COLENS · Designed & Built by ${CFG.author}`;
   }
 
+  const email = CFG.email?.trim();
   document.querySelectorAll("[data-copy-email]").forEach((btn) => {
-    if (!CFG.email || !CFG.email.trim()) { btn.remove(); return; }
-    const original = btn.textContent.trim();
+    if (!email) { btn.remove(); return; }
+    btn.append(document.getElementById("emailContent").content.cloneNode(true));
+    const address = btn.querySelector("[data-email-address]");
+    const notice = btn.querySelector(".copy-notice");
+    address.textContent = email;
+    btn.setAttribute("aria-label", "复制邮箱 " + email);
+    let timer;
     btn.addEventListener("click", async () => {
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(CFG.email);
+        await navigator.clipboard.writeText(email);
+        copied = true;
       } catch (_) {
-        const ta = document.createElement("textarea");
-        ta.value = CFG.email;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
+        // Keep the address selected for manual copying if the browser denies access.
+        const selection = window.getSelection();
+        selection?.selectAllChildren(address);
+        try { copied = document.execCommand("copy"); } catch (_) {}
+        if (copied) selection?.removeAllRanges();
       }
-      btn.textContent = `✓ 已复制 ${CFG.email}`;
-      clearTimeout(btn._copyTimer);
-      btn._copyTimer = setTimeout(() => {
-        btn.textContent = original;
-      }, 2200);
+      notice.textContent = copied ? "邮箱已复制" : "请手动复制邮箱";
+      clearTimeout(timer);
+      timer = setTimeout(() => { notice.textContent = ""; }, 1800);
     });
   });
 

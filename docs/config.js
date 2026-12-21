@@ -1,6 +1,6 @@
 window.SITE_CONFIG = {
   "author": "Zachary2z",
-  "email": "",
+  "email": "zachary_2z@outlook.com",
   "githubUrl": "https://github.com/Zachary2z/COLENS",
   "figures": {
     "fig01": [
