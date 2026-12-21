@@ -76,11 +76,21 @@
   const reticles = ["tl","tr","bl","br"].map(x => `<span class="reticle ${x}"></span>`).join("");
 
   let currentOwner = null;
+  let pendingOwner = null, autoPlayTimer = 0;
+  function cancelScheduledPlayback() {
+    clearTimeout(autoPlayTimer);
+    pendingOwner = null;
+  }
   function claimExclusivePlayback(owner) {
+    cancelScheduledPlayback();
     currentOwner = owner;
     playableRegistry.forEach((item) => {
       if (item !== owner) item.inst.pauseFromCoordinator();
     });
+  }
+
+  function prepareRecordings(container) {
+    container.querySelectorAll('video').forEach(v => { v.preload = 'auto'; });
   }
 
   function pane(name, type, media, heading, badge) {
@@ -89,7 +99,7 @@
         <span data-badge>${badge}</span></div>
       <div class="film-window ${type==='solo'?'solo-viewport':''}">
         <video data-${name}-video aria-label="${heading}" class="media-video-layer is-active"
-          src="${media.video}" poster="${media.poster}" playsinline muted preload="metadata"></video>
+          src="${media.video}" poster="${media.poster}" playsinline muted preload="none"></video>
         <button type="button" class="film-action" hidden></button>
       </div></div>`;
   }
@@ -178,7 +188,9 @@
         Math.abs(b.currentTime-(a.currentTime-syncAt))>.22 && b.readyState>=2)
         b.currentTime=Math.max(0,a.currentTime-syncAt);
       if(a.ended&&(!b||b.ended)){
-        done=true;manualPlay=false;pause();return;
+        // Loop the whole scene, keeping Lite paused until its original cue.
+        applyTime(0);
+        tryPlay(a);
       }
       if(a.ended&&b&&b.paused&&!b.nextElementSibling.hidden){pause();return;}
       if(joined&&b.paused&&!b.ended&&!b.error&&b.nextElementSibling.hidden&&(!a.paused||a.ended)&&a.readyState>=3)tryPlay(b);
@@ -214,7 +226,7 @@
     }
     function seek(t, autoPlay=true, byUser=true){
       pause(false);
-      const clamped=applyTime(t);
+      const clamped=applyTime(autoPlay&&t>=total()-0.05?0:t);
       if(done){
         manualPlay=false;
         render(total());
@@ -237,37 +249,51 @@
     }
     segHits.forEach((hit, idx)=>{
       hit.addEventListener('pointerdown', (e)=>{
-        if(e.button!==0)return;
+        if(e.button!==0||!e.isPrimary||scrubbing)return;
         e.preventDefault();
         hit.setPointerCapture?.(e.pointerId);
         const wasPlaying=running||done;
         const startX=e.clientX;
+        const threshold=e.pointerType==='touch'?8:4;
         let didDrag=false;
         scrubbing=true;
-        railSegments.classList.add('is-scrubbing');
         pause(false);
-        let targetT=timeFromPointerX(e.clientX);
-        applyTime(targetT);
         const onMove=(ev)=>{
-          if(Math.abs(ev.clientX-startX)>3)didDrag=true;
-          targetT=timeFromPointerX(ev.clientX);
-          applyTime(targetT);
+          if(ev.pointerId!==e.pointerId)return;
+          if(!didDrag){
+            if(Math.abs(ev.clientX-startX)<=threshold)return;
+            didDrag=true;
+            railSegments.classList.add('is-scrubbing');
+          }
+          applyTime(timeFromPointerX(ev.clientX));
         };
         const finish=(ev)=>{
+          if(ev.pointerId!==e.pointerId)return;
           hit.removeEventListener('pointermove',onMove);
           hit.removeEventListener('pointerup',finish);
           hit.removeEventListener('pointercancel',finish);
-          if(ev&&typeof ev.clientX==='number') targetT=timeFromPointerX(ev.clientX);
+          hit.removeEventListener('lostpointercapture',finish);
           scrubbing=false;
           railSegments.classList.remove('is-scrubbing');
-          const shouldPlay=wasPlaying||!didDrag;
-          seek(targetT, shouldPlay, true);
+          if(ev.type!=='pointerup'){
+            if(wasPlaying&&!done)resume(true);
+            return;
+          }
+          // Taps select a whole chapter. Only a deliberate drag seeks within it.
+          const drag=didDrag||Math.abs(ev.clientX-startX)>threshold;
+          seek(drag?timeFromPointerX(ev.clientX):steps[idx][0], !drag||wasPlaying, true);
         };
         hit.addEventListener('pointermove',onMove);
         hit.addEventListener('pointerup',finish);
         hit.addEventListener('pointercancel',finish);
+        hit.addEventListener('lostpointercapture',finish);
       }, opt);
       hit.addEventListener('keydown', (e)=>{
+        if(e.key==='Enter'||e.key===' '){
+          e.preventDefault();
+          seek(steps[idx][0],true,true);
+          return;
+        }
         if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
         e.preventDefault();
         const delta=e.key==='ArrowRight'?2:-2;
@@ -314,7 +340,7 @@
     };
     render();
     return {
-      autoPlay(){ if(!manual&&!done&&!running&&!scrubbing) resume(false); },
+      autoPlay(){ if(!manual&&!done&&!running&&!scrubbing&&a.nextElementSibling.hidden) resume(false); },
       pauseAuto(){ if(running) pause(false); },
       resetManualOnExit(){ manual=false; manualPlay=false; },
       isRunning:()=>running,
@@ -348,7 +374,10 @@
       });
       underline();
       player=mount(el,rows[i],()=>claimExclusivePlayback(entry));
-      if((byUser||wasActive)&&!document.hidden) player.autoPlay();
+      if((byUser||wasActive)&&!document.hidden){
+        prepareRecordings(el);
+        player.autoPlay();
+      }
     }
     entry.inst={
       autoPlay:()=>player?.autoPlay(),
@@ -386,6 +415,8 @@
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
           entry.target.classList.add("is-revealed");
+          // Warm up the selected recordings as their chapter arrives.
+          prepareRecordings(entry.target);
           entry.target.querySelectorAll("[data-calibrate]").forEach((el) => runCalibration(el));
           revealObserver.unobserve(entry.target);
         }
@@ -395,7 +426,6 @@
   );
   exhibits.forEach((ex) => revealObserver.observe(ex));
 
-  let autoPlayTimer = 0;
   function measureVisibility(el) {
     const rect = el.getBoundingClientRect();
     const headerH = 65;
@@ -403,15 +433,16 @@
     const visTop = Math.max(rect.top, headerH);
     const visBot = Math.min(rect.bottom, vh);
     const visPx = Math.max(0, visBot - visTop);
-    const ratio = rect.height > 0 ? visPx / rect.height : 0;
+    const available = Math.min(rect.height, vh - headerH);
+    const ratio = available > 0 ? visPx / available : 0;
     const focusY = headerH + (vh - headerH) * 0.46;
     const centerY = rect.top + rect.height * 0.5;
     return { ratio, dist: Math.abs(centerY - focusY) };
   }
 
-  function evaluatePlayback(immediate = false) {
-    clearTimeout(autoPlayTimer);
+  function evaluatePlayback() {
     if (document.hidden) {
+      cancelScheduledPlayback();
       playableRegistry.forEach((item) => item.inst.pauseFromCoordinator());
       currentOwner = null;
       return;
@@ -439,16 +470,16 @@
       if (own && own.ratio >= 0.25) return;
     }
 
-    // Pick at most ONE eligible theater (>= 48% visible) closest to viewport center
+    // Start preparing early, including on short screens with stacked recordings.
     const eligible = metrics
-      .filter((m) => m.ratio >= 0.48)
+      .filter((m) => m.ratio >= 0.32)
       .sort((a, b) => a.dist - b.dist);
 
     if (eligible.length === 0) {
-      // Between chapters / boundary: pause any auto-playing theater if below 0.40
+      cancelScheduledPlayback();
       if (currentOwner) {
         const own = metrics.find((m) => m.item === currentOwner);
-        if (!own || own.ratio < 0.40) {
+        if (!own || own.ratio < 0.22) {
           currentOwner.inst.pauseFromCoordinator();
           currentOwner = null;
         }
@@ -472,27 +503,23 @@
       }
     });
 
-    const startWinner = () => {
-      if (document.hidden) return;
-      const latest = measureVisibility(winner.item.el);
-      if (latest.ratio < 0.45) return;
-      if (!winner.item.inst.isManuallyPaused()) {
-        winner.item.inst.autoPlay();
-      }
-    };
-
-    if (immediate || currentOwner === winner.item) {
-      startWinner();
-    } else {
-      autoPlayTimer = window.setTimeout(startWinner, 120);
-    }
+    const next = winner.item;
+    if (pendingOwner === next) return;
+    cancelScheduledPlayback();
+    if (next.inst.isRunning() || next.inst.isManuallyPaused()) return;
+    // One countdown per chapter. Continued scrolling within it never restarts it.
+    pendingOwner = next;
+    autoPlayTimer = window.setTimeout(() => {
+      pendingOwner = null;
+      if (!document.hidden && measureVisibility(next.el).ratio >= 0.32) next.inst.autoPlay();
+    }, 850);
   }
 
-  document.addEventListener("visibilitychange", () => evaluatePlayback(true));
+  document.addEventListener("visibilitychange", evaluatePlayback);
 
   const playObserver = new IntersectionObserver(
-    () => evaluatePlayback(false),
-    { threshold: [0, 0.25, 0.48, 0.7] }
+    evaluatePlayback,
+    { threshold: [0, 0.22, 0.32, 0.7] }
   );
   playableRegistry.forEach((item) => playObserver.observe(item.el));
 
@@ -565,7 +592,7 @@
       });
 
       updateActiveNav(closestId);
-      evaluatePlayback(false);
+      evaluatePlayback();
       ticking = false;
     });
   }
