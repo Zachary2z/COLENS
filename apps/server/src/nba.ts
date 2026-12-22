@@ -9,8 +9,8 @@ const game = z.object({
   datetime: z.iso.datetime({ offset: true }).nullable(),
   home_team: team,
   visitor_team: team,
-  home_team_score: z.int().nonnegative().max(999).nullable(),
-  visitor_team_score: z.int().nonnegative().max(999).nullable(),
+  home_team_score: z.int().nonnegative().max(999).nullish(),
+  visitor_team_score: z.int().nonnegative().max(999).nullish(),
   status: z.string(),
   status_state: z.string().optional(),
   postponed: z.boolean().optional(),
@@ -44,7 +44,7 @@ function progress(g: z.infer<typeof game>) {
   if (Number(minutes) * 60 + Number(seconds) > (g.period > 4 ? 300 : 720)) return label
   return label + ' ' + minutes + ':' + seconds
 }
-export function parseGames(q: GameQuery, body: string, at: number): DataSnapshot {
+export function parseGames(q: GameQuery, body: string, at: number, partial = false): DataSnapshot {
   const rows = page
     .parse(JSON.parse(body))
     .data.flatMap((g) => {
@@ -96,8 +96,8 @@ export function parseGames(q: GameQuery, body: string, at: number): DataSnapshot
   const match = g.visitor_team.abbreviation + '@' + g.home_team.abbreviation
   const date = new Date(start + 28800000).toISOString().slice(5, 16).replace('T', ' ')
   const status = scheduled ? '未开赛' : final ? '已结束' : progress(g)
-  if (!scheduled && (g.home_team_score === null || g.visitor_team_score === null))
-    throw Error('missing scores')
+  const missingScore = !scheduled && (g.home_team_score == null || g.visitor_team_score == null)
+  if (missingScore && !partial) throw Error('missing scores')
   snap.game = { id: g.id, tipoff_ms: start, state: scheduled ? 'scheduled' : final ? 'final' : 'in_progress' }
   const value = (label: string, value: string, detail: string) => ({
     label,
@@ -108,6 +108,7 @@ export function parseGames(q: GameQuery, body: string, at: number): DataSnapshot
   })
   snap.values.matchup = value('客队@主队', match, status)
   snap.values.tipoff = value(match, date, status + ' 北京')
+  if (missingScore) return snap
   snap.values.score = scheduled
     ? snap.values.tipoff
     : value(match, g.visitor_team_score + ':' + g.home_team_score, status)
@@ -122,7 +123,7 @@ export function nbaTransport(key: string, request: typeof fetch = fetch, now = D
     if (!key.trim() || attempts.length >= 5) throw Error('not available')
     attempts.push(t)
     const body = await boundedBody(request, gamesEndpoint(q, t), 131072, { Authorization: key })
-    return parseGames(q, body, now())
+    return parseGames(q, body, now(), true)
   }
 }
 export function gamesClient(load: ReturnType<typeof nbaTransport>, now = Date.now) {

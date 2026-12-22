@@ -2,7 +2,10 @@ import { observe } from './progress.ts'
 import { relaySession, type RelayGrant } from './dataRelay.ts'
 import { gameReplay } from './gameReplay.ts'
 import { gamesClient, type nbaTransport } from './nba.ts'
-import { type DataSnapshot, dataQueryKey, DataQuerySchema } from '@lensforge/core'
+import { readingKeys, dataSpec, type DataSnapshot, dataQueryKey, DataQuerySchema } from '@lensforge/core'
+import { McpService } from './mcp.ts'
+import type { McpConfig } from './mcpSchema.ts'
+import { Directory } from './directory.ts'
 import { dataClient } from './publicData.ts'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { z } from 'zod'
@@ -16,7 +19,7 @@ import {
   type FocusTargets,
   prepareTarget,
 } from './capabilities.ts'
-import { toolView } from './tools.ts'
+import { toolView, runToolAction } from './tools.ts'
 import { TempCommandSchema, type Version, type Capability } from '@lensforge/core'
 
 import { preferences, updatePreferences } from './memory.ts'
@@ -24,6 +27,10 @@ import { configure, discovery } from './evidence.ts'
 import { check, respond } from './proactive.ts'
 const id = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/)
 type Options = {
+  mcp?: readonly McpConfig[]
+  budgetFile?: string
+  register?: (directory: Directory) => void
+  lookup?: readonly string[]
   nba?: ReturnType<typeof nbaTransport>
   focusTargets?: FocusTargets
   capabilities?: readonly Capability[]
@@ -41,9 +48,6 @@ export function createApi(store: Store, options: Options = {}) {
   Object.assign(available, {
     webReset: !!options.webReset && !options.push && !options.device,
     publicDataPush: !!options.push,
-    dataRelay: !!(options.relay && options.nba && options.nbaSnapshot && options.push),
-    nbaWeb: !!options.nba,
-    nbaSnapshot: !!(options.nba && options.nbaSnapshot && options.push),
   })
   const api = Fastify({ bodyLimit: 16 * 1024 })
   api.addHook('onRequest', async (req, res) => {
@@ -91,8 +95,6 @@ export function createApi(store: Store, options: Options = {}) {
         Object.assign([...available], {
           webReset: !!options.webReset,
           focusReady: available.focusReady,
-          nbaWeb: !!options.nba,
-          nbaSnapshot: false,
         }),
       ),
     {
@@ -109,14 +111,44 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
   const relay = canSnapshot ? options.relay : undefined
   if (relay) api.addHook('onClose', async () => relay.close())
   let replay: ReturnType<typeof gameReplay> | undefined
-  let readData = dataClient()
-  let readGames = options.nba && gamesClient(options.nba)
+  // Provider installation is the only place that couples transports to source IDs.
+  function provision(sim?: typeof replay) {
+    const registry = new Directory()
+    registry.builtin(
+      'open-meteo',
+      dataClient(),
+      options.push ? 'dynamic' : 'web',
+      options.lookup?.includes('open-meteo'),
+    )
+    const games = sim?.read ?? (options.nba && gamesClient(options.nba))
+    if (games)
+      registry.builtin(
+        'bdl-nba',
+        (q, refresh) => {
+          if (!('team' in q)) throw Error('invalid binding')
+          return games(q, refresh)
+        },
+        relay ? 'dynamic' : canSnapshot ? 'snapshot' : 'web',
+        !sim && options.lookup?.includes('bdl-nba'),
+      )
+    options.register?.(registry)
+    return registry
+  }
+  let providers = provision()
+  if (options.mcp?.length && !store.simulation) {
+    const mcpOptions = {
+      knownSources: () => store.dataSources(),
+      budgetFile: options.budgetFile,
+    }
+    const services = options.mcp.map((config) => new McpService(providers, config, mcpOptions))
+    api.addHook('onReady', async () => { await Promise.all(services.map(service => service.start())) })
+    api.addHook('onClose', async () => { await Promise.all(services.map(service => service.remove())) })
+  }
+  Object.assign(available, { directory: providers })
   function changeSource(next?: ReturnType<typeof gameReplay>) {
     replay = next
-    Object.assign(available, { nbaWeb: !!(options.nba || replay) })
-    // Retire the old clients along with their caches and in-flight promises.
-    readGames = options.nba && gamesClient(options.nba)
-    readData = dataClient()
+    providers = provision(next)
+    Object.assign(available, { directory: providers })
   }
   if (store.simulation) {
     api.post('/replay', async (req) => {
@@ -139,14 +171,14 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
       if (!hasData) throw new Problem(403, '当前环境不支持数据应用')
       if (input.action === 'load') {
         const next = gameReplay(store.clock)
-        const caps = Object.assign([...available], available, { nbaWeb: true })
+        const caps = Object.assign([...available], available, { directory: provision(next) })
         // Publish only after the complete seed has validated and committed.
         configure(store, { action: 'seed', apps: [input.app] }, caps)
         changeSource(next)
         return next.control('start')
       }
       if (!replay) throw new Problem(409, '请先载入模拟赛况')
-      if (input.action === 'reset') replay = gameReplay(store.clock)
+      if (input.action === 'reset') changeSource(gameReplay(store.clock))
       return replay.control(input.action === 'reset' ? 'pause' : input.action)
     })
   }
@@ -159,33 +191,49 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
         refresh: z.boolean().default(false),
       })
       .parse(req.body)
-    const generation = readData
+    const generation = providers
     const source = replay
     if (expectedReplay !== undefined && expectedReplay !== !!source)
       throw new Problem(409, '模拟赛况来源已切换，请重新载入')
-    const reader = source ? source.read : readGames
-    if (query.source === 'bdl-nba' && !reader) throw new Problem(403, '该来源尚未开放')
-    const result = query.source === 'bdl-nba' ? await reader!(query, refresh) : await readData(query, refresh)
-    if (generation !== readData || source !== replay) throw new Problem(409, '情境已变化，请重新读取')
+    if (!providers.permits(query, 'bind')) throw new Problem(403, '该来源尚未开放')
+    const result = await generation.read(query, refresh).catch((error: unknown) => {
+      if (error instanceof Error && error.message === 'binding_changed')
+        throw new Problem(409, '查询绑定已变化，请重新读取')
+      throw error
+    })
+    if (generation !== providers || source !== replay) throw new Problem(409, '情境已变化，请重新读取')
     return result
   })
-  api.get('/health', () => ({
-    ok: true,
-    ...((personal?.exhausted?.() || builder?.exhausted?.()) && { model_exhausted: true }),
-    model_enabled: !!(personal?.enabled() || builder?.enabled()),
-    device_online: Date.now() - store.seen < 15000,
-    data_delivery: hasData
-      ? {
-          'open-meteo': dataDelivery(available, 'open-meteo'),
-          ...(readGames || replay
-            ? {
-                'bdl-nba': dataDelivery(available, 'bdl-nba'),
-              }
-            : {}),
-        }
-      : {},
-    nba_replay: replay?.control('status'),
-  }))
+  api.get('/health', () => {
+    const contracts = hasData ? providers.contracts() : {}
+    const savedApps = hasData && !store.simulation ? store.savedDataApps() : []
+    const fallbackDisplay =
+      hasData && !store.simulation
+        ? {
+            ...McpService.displayHints(options.mcp ?? [], savedApps),
+            ...store.dataDisplay(),
+          }
+        : {}
+    const display = Object.fromEntries(
+      Object.entries(fallbackDisplay).filter(([id]) => !Object.hasOwn(contracts, id) && !dataSpec(id)?.device),
+    )
+    return {
+      ok: true,
+      ...((personal?.exhausted?.() || builder?.exhausted?.()) && { model_exhausted: true }),
+      model_enabled: !!(personal?.enabled() || builder?.enabled()),
+      device_online: Date.now() - store.seen < 15000,
+      data_delivery: hasData
+        ? Object.fromEntries(
+            [...providers.ids(), ...providers.aliasIds()]
+              .filter((k) => providers.access(k)?.bind)
+              .map((k) => [k, dataDelivery(available, k)]),
+          )
+        : {},
+      ...(hasData && Object.keys(contracts).length && { data_contracts: contracts }),
+      ...(hasData && Object.keys(display).length && { data_display: display }),
+      nba_replay: replay?.control('status'),
+    }
+  })
   api.get('/apps', () =>
     store.list().map((item) => {
       const delivery = deliveryMode(store.read(item.app_id).config, available)
@@ -198,6 +246,16 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
   api.get('/tools', () => {
     const now = store.clock()
     return store.tools().map((tool) => toolView(tool, now))
+  })
+  api.post('/tools/action', (req) => {
+    const input = z
+      .strictObject({
+        id: z.uuid(),
+        revision: z.int().positive(),
+        action_id: z.string().trim().min(1).max(32),
+      })
+      .parse(req.body)
+    return exclusive(async () => runToolAction(store, input))
   })
   api.get('/traces', () => store.traces())
   let generating = false,
@@ -224,7 +282,7 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
     writable()
     const { action } = (req.body ?? {}) as { action?: string }
     const replacing = action === 'seed' || action === 'reset'
-    const caps = replacing ? Object.assign([...available], available, { nbaWeb: !!options.nba }) : available
+    const caps = replacing ? Object.assign([...available], available, { directory: provision() }) : available
     const result = configure(store, req.body, caps)
     if (replacing) changeSource()
     return result
@@ -239,6 +297,23 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
   api.post('/proactive/feedback', (req, reply) =>
     observe(req, reply, () => exclusive(() => respond(store, req.body, available, builder, personal))),
   )
+  const chatSelection = z
+    .strictObject({
+      query_ref: z.uuid(),
+      action_id: z.uuid().optional(),
+      choice_ref: z.string().min(1).max(16).optional(),
+      action: z
+        .enum(['choice', 'approve', 'web', 'preview', 'proposal', 'lifetime', 'retry', 'cancel'])
+        .optional(),
+      revision: z.int().positive().optional(),
+      target: z.strictObject({ app_id: id, revision: z.int().positive() }).optional(),
+      turn_id: z.uuid().optional(),
+    })
+    .refine((s) =>
+      s.action === undefined || s.action === 'choice'
+        ? s.choice_ref !== undefined
+        : s.choice_ref === undefined,
+    )
   api.post('/chat', (req, reply) => {
     const input = z
       .strictObject({
@@ -246,8 +321,11 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
         app_id: id.optional(),
         tool: TempCommandSchema.optional(),
         intent: z.enum(['auto', 'open', 'create', 'modify']).optional(),
+        selection: chatSelection.optional(),
+        seen_turn_id: z.uuid().nullish(),
       })
-      .refine((v) => !v.tool || (!v.app_id && (!v.intent || v.intent === 'auto')))
+      .refine((v) => !v.tool || (!v.app_id && !v.selection && (!v.intent || v.intent === 'auto')))
+      .refine((v) => !v.selection || !v.intent || v.intent === 'auto')
       .parse(req.body)
     return observe(req, reply, () => exclusive(() => chat(store, input, personal, available, builder)))
   })
@@ -276,21 +354,21 @@ function routes(api: FastifyInstance, store: Store, options: Options, available:
     try {
       let grant: RelayGrant | undefined
       let snapshot: DataSnapshot | undefined
-      const fetchGames = readGames
-      if (query?.source === 'bdl-nba' && fetchGames) {
-        const result = await fetchGames(query, true)
+      if (query && dataSpec(query.source)?.device === 'snapshot') {
+        const result = await providers.read(query, true)
         snapshot = result.snapshot
         if (
           result.status !== 'fresh' ||
           !snapshot ||
           dataQueryKey(snapshot.query) !== dataQueryKey(query) ||
+          Object.values(version.config.components).some(c => c.type === 'Data' && !readingKeys(snapshot!, c.field)) ||
           store.read(target.app_id).revision !== target.revision
         )
           throw Error('snapshot unavailable')
         if (relay)
           grant = await relay.issue(target, query, async (q) => {
             if (store.read(target.app_id).revision !== target.revision) throw Error('obsolete')
-            return fetchGames(q)
+            return providers.read(q)
           })
       }
       if (!grant) await relay?.close()

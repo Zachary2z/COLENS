@@ -1,4 +1,5 @@
-import { progress, publicDecision } from './progress.ts'
+import { directory } from './directory.ts'
+import { observing, progress, publicDecision } from './progress.ts'
 import { completionStream, wireMessages, retain } from './stream.ts'
 import { changeNotice, impact, reviewKey, visibleContent } from './impact.ts'
 import { lifecycleEvidence, runtimeEvidence } from './effects.ts'
@@ -17,6 +18,11 @@ import {
   previewChoice,
   type Resume,
   draft,
+  pauseDraft,
+  revokeDraftGrant,
+  consumeAction,
+  isActionConsumed,
+  noteDraftDisplayTurn,
   handoffState,
   webChoice,
   retryChoice,
@@ -29,6 +35,8 @@ import {
   type PendingBuild,
 } from './commission.ts'
 import {
+  boundQuery,
+  mergeParams,
   subjectAnswer,
   subjectQuestion,
   fieldId,
@@ -47,11 +55,13 @@ import { invoke, outputLimit, validatePolicy, type Metrics, type Policy } from '
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
-  sources,
+  dataSpec,
+  makeQuery,
+  queryParams,
   querySelection,
   validProjection,
   dataOptions,
-  dataFields,
+  fieldLabel,
   dataSubject,
   isServerData,
   AppSchema,
@@ -75,7 +85,17 @@ import {
   describeCapabilities,
   supported,
 } from './capabilities.ts'
-import { openExisting, personal, type BuildTask } from './personal.ts'
+import {
+  activeCandidateGroup,
+  buildChoiceOptions,
+  buildDraftOptions,
+  clearPendingLookup,
+  executePendingLookupChoice,
+  openExisting,
+  personal,
+  resolveDraftCandidate,
+  type BuildTask,
+} from './personal.ts'
 import { preferenceSnapshot, preferenceGuide, decideMemory } from './memory.ts'
 import { runTool } from './tools.ts'
 
@@ -103,9 +123,10 @@ export type Model = {
   low?: Model
   policy?: Policy
   resultReplies?: boolean
+  webSearch?: boolean
   complete: (
     messages: Message[],
-    tools: boolean,
+    tools: boolean | 'web_search',
     report?: (info: Metrics) => void,
     signal?: AbortSignal,
   ) => Promise<Message>
@@ -202,15 +223,25 @@ export function qwen(
       policy.thinking_budget === undefined ? undefined : String(policy.thinking_budget),
     ),
   )
+  const webSearch =
+    (name === 'qwen4-max' || name === 'qwen3.8-flash') &&
+    (env.LF_PERSONAL_WEB_SEARCH ?? '1') === '1'
   return {
     name,
+    webSearch,
     policy: verified,
     enabled: available,
     exhausted: () => !available(),
     resultReplies: true,
     async complete(messages, tools, report, signal) {
+      const search = tools === 'web_search'
+      if (search && !webSearch) throw new Problem(503, '当前未启用联网搜索。')
       if (!reserve()) throw new Problem(429, '模型请求额度已用完')
-      const streaming = name === 'qwen4-max' && verified.enable_thinking
+      const summarized = name === 'qwen4-max' && verified.enable_thinking
+      const first = publicDecision.getStore()
+      const preview = observing() && (search ? 'search' : !tools && first === 'chat' && 'chat')
+      const streaming = summarized || !!preview
+      if (search) progress('search')
       const res = await fetch(url + '/chat/completions', {
         method: 'POST',
         redirect: 'error',
@@ -221,33 +252,40 @@ export function qwen(
         },
         body: JSON.stringify({
           model: name,
-          messages: apiMessages(messages, streaming, tools),
+          messages: search ? messages : apiMessages(messages, streaming, tools),
           ...(streaming
             ? {
                 stream: true,
                 stream_options: { include_usage: true },
-                thinking_display: 'summarized',
-                preserve_thinking: true,
+                ...(summarized && { thinking_display: 'summarized', preserve_thinking: true }),
               }
             : {}),
           temperature: 0.1,
           ...outputLimit(name, verified),
           ...verified,
-          ...(tools
-            ? { tools: functions, parallel_tool_calls: false }
-            : { response_format: { type: 'json_object' } }),
+          ...(search
+            ? {
+                // Personal already chose a single public lookup. Never enable search on its full context.
+                enable_search: true,
+                search_options: { search_strategy: 'turbo', forced_search: true },
+                include_tool_usage: true,
+              }
+            : tools
+              ? { tools: functions, parallel_tool_calls: false }
+              : { response_format: { type: 'json_object' } }),
         }),
       })
-      if (!res.ok) throw new Problem(502, '模型请求失败 HTTP ' + res.status)
+      if (!res.ok) throw new Problem(502, (search ? '联网搜索暂时不可用，HTTP ' : '模型请求失败 HTTP ') + res.status)
       const streamed =
         streaming && res.headers.get('content-type')?.startsWith('text/event-stream')
-          ? await completionStream(res, publicDecision.getStore() === true && !tools)
+          ? await completionStream(res, summarized && !!first && !tools, preview)
           : undefined
       const body = streamed?.body ?? (await res.json())
       const u = body?.usage,
         finish = body?.choices?.[0]?.finish_reason
       const count = (v: unknown) =>
         typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+      const searches = search ? count(u?.x_tools?.search?.count) : undefined
       report?.({
         returned_model:
           typeof body?.model === 'string' && /^qwen[\w.-]{1,100}$/.test(body.model) ? body.model : undefined,
@@ -261,12 +299,15 @@ export function qwen(
               total_tokens: count(u.total_tokens),
               reasoning_tokens: count(u.completion_tokens_details?.reasoning_tokens),
               cached_tokens: count(u.prompt_tokens_details?.cached_tokens),
+              ...(searches !== undefined && { search_count: searches }),
             }
           : undefined,
       })
       if (finish === 'length' || finish === 'content_filter')
         throw new Problem(502, '模型输出未完成，已停止执行')
       const msg = response.parse(body).choices[0].message
+      if (search && (!searches || !msg.content?.trim() || msg.tool_calls?.length))
+        throw new Problem(502, '这次没能核实联网搜索结果，请稍后再试。')
       if (/<\/?think(?:ing)?\b/i.test(JSON.stringify(msg)))
         throw new Problem(502, '模型输出格式异常，已停止执行')
       return retain(
@@ -341,6 +382,7 @@ function save(
   purpose?: string,
 ) {
   return store.atomic(() => {
+    clearPendingLookup(store)
     store.save(version, t, review?.diff)
     if (purpose && !review) store.putMeta('purpose:' + version.app_id, purpose)
     return store.record(turn(req, t, review ? 'modified' : 'created', message, { version }), independent)
@@ -354,6 +396,7 @@ export function decide(
   spoken?: { req: ChatInput; t: ExecutionTrace },
 ) {
   return store.atomic(() => {
+    clearPendingLookup(store)
     const source = store.take(id)
     const { review } = source.proposal!
     const guard = store.meta<
@@ -453,6 +496,14 @@ export async function chat(
 ): Promise<ChatTurn> {
   const previous = store.latest()
   const committed = await execute(store, req, model, available, builderModel)
+  // Technical rejections return structured system status directly without extra reply/verify model calls.
+  const technicalRejection = committed.trace.events.some(
+    (e) =>
+      e.step === 'guard' &&
+      !e.ok &&
+      ['stale_selection', 'already_consumed', 'invalid_lookup_choice', 'stale_context'].includes(e.detail),
+  )
+  if (technicalRejection) return committed
   // No execution retry on reply failure. The receipt already exists.
   return explain(store, committed, previous, model, available)
 }
@@ -471,15 +522,30 @@ async function execute(
     if (kind === 'clarify') event(t, 'guard', message, false)
     return store.record(turn(req, t, kind, message, extra))
   }
-  if (req.tool) return runTool(store, turn(req, t, 'answer', ''), req.tool, 'studio.command')
+  if (req.tool) {
+    const done = runTool(store, turn(req, t, 'answer', ''), req.tool, 'studio.command')
+    if (req.tool.op === 'start' && done.kind === 'answer') {
+      clearPendingLookup(store)
+      pauseDraft(store)
+    }
+    return done
+  }
   const apps = store.list()
   if (req.app_id && !apps.some((a) => a.app_id === req.app_id) && req.intent !== 'create')
     return finish('clarify', '所选应用已不可用，请重新选择。')
   const last = store.latest()
   const choices = (list = apps) => list.map(({ app_id, revision }) => ({ app_id, revision }))
   const direct = req.intent && req.intent !== 'auto'
-  // Bind a lifecycle confirmation to exactly the unanswered request.
-  const lifecycle = !direct && last ? store.lifecycle(last) : undefined
+  // A saved draft can outlive the turn that held permission. Restoring one
+  // makes its materials available, never its earlier confirmation.
+  let pending = draft(store)
+  const active = pending?.active ? pending : undefined
+  const missing = active?.state.step
+  // Bind a lifecycle confirmation to the active draft rather than store.latest().
+  const lifecycle = !direct && active ? store.lifecycle(active.turn) : undefined
+  const lifecycleTurn = lifecycle ? active!.turn : undefined
+  const matchesSeenTurn = (allowed: readonly string[]) =>
+    req.seen_turn_id === undefined || (req.seen_turn_id !== null && allowed.includes(req.seen_turn_id))
   const selected =
     req.app_id && apps.some((a) => a.app_id === req.app_id) ? store.read(req.app_id) : undefined
   let another = false
@@ -493,45 +559,63 @@ async function execute(
         work.fields = task.selection
         work.selected = true
       }
-      store.stage(
-        {
-          id: t.id,
-          mode: 'choice',
-          query,
-          subject: work.subject,
-          task,
-          expires,
-          origin: request,
-          work,
-        },
-        lifecycle?.id,
-      )
+      const grantId = randomUUID()
+      const state: PendingBuild = {
+        id: t.id,
+        taskId: active?.taskId ?? t.id,
+        grantId,
+        grantStatus: 'active',
+        displayTurnIds: [t.id],
+        mode: 'choice',
+        query,
+        subject: work.subject,
+        task,
+        expires,
+        origin: request,
+        work,
+      }
+      store.stage(state, lifecycle?.id)
+      const suggestions = ['保存为应用']
       return finish('clarify', '要保存为可重复使用的应用，还是现在只用一次？', {
         pending_task: { intent: 'create', request },
-        suggestions: ['保存为应用'],
+        suggestions,
+        option_items: buildDraftOptions(state, t.id, suggestions),
       })
     })
   }
   // Direct selection, model resolution and Builder resumption share one gate.
-  async function resolveLifetime(accept: boolean) {
-    if (!lifecycle || !last?.pending_task || store.confirmation(last) !== 'create')
+  async function resolveLifetime(accept: boolean, structured = false) {
+    if (!lifecycle || !lifecycleTurn?.pending_task || store.confirmation(lifecycleTurn) !== 'create')
       return finish('clarify', '原请求已过期，没有创建应用。')
-    if (!accept) return finish('cancelled', '已取消，没有创建应用。')
-    const reviewed =
-      (last.suggestions?.length === 1 && last.suggestions[0] === text) ||
-      (await verifyConsent(model, t, text, 'save', {
-        request: last.pending_task.request,
-        question: last.message,
+    if (!accept) {
+      if (active?.state.grantId) consumeAction(store, active.state.grantId)
+      clearPendingLookup(store)
+      return finish('cancelled', '已取消，没有创建应用。')
+    }
+    if (!structured) {
+      const allowedTurns = active?.state.displayTurnIds ?? [lifecycleTurn.id]
+      if (!matchesSeenTurn(allowedTurns)) {
+        return rejectSelection('stale_context', '当前待确认方案已更新，未执行。请先核对最新方案。')
+      }
+      const reviewed = await verifyConsent(model, t, text, 'save', {
+        request: lifecycleTurn.pending_task.request,
+        question: lifecycleTurn.message,
         mode: lifecycle.mode,
-        choices: last.suggestions,
-      }))
-    if (store.confirmation(last) !== 'create') return finish('clarify', '原选择已失效，没有创建应用。')
-    if (!reviewed)
-      return askLifetime(
-        pendingBuild(store, last) ?? { operation: 'create' },
-        last.pending_task.request,
-        lifecycle.expires ?? last.trace.started_ms + 900000,
-      )
+        choices: lifecycleTurn.suggestions,
+      })
+      if (store.confirmation(lifecycleTurn) !== 'create')
+        return finish('clarify', '原选择已失效，没有创建应用。')
+      if (!reviewed)
+        return askLifetime(
+          pendingBuild(store, lifecycleTurn) ?? { operation: 'create' },
+          lifecycleTurn.pending_task.request,
+          lifecycle.expires ?? lifecycleTurn.trace.started_ms + 900000,
+        )
+    }
+    if (active?.state.grantId && !consumeAction(store, active.state.grantId)) {
+      event(t, 'guard', 'already_consumed', false)
+      return finish('clarify', '该操作已处理，未重复执行。')
+    }
     event(t, 'decision', '已确认保存上轮任务为新应用')
     return builder(
       store,
@@ -539,26 +623,31 @@ async function execute(
       t,
       builderModel,
       available,
-      last.pending_task.request + '\n用户补充：' + text,
+      lifecycleTurn.pending_task.request + '\n用户补充：' + text,
       undefined,
       true,
       false,
     )
   }
-  if (lifecycle && last?.suggestions?.includes(text)) return resolveLifetime(true)
-  // A saved draft can outlive the turn that held permission. Restoring one
-  // makes its materials available, never its earlier confirmation.
-  let pending = draft(store)
-  const active = pending?.active ? pending : undefined
-  const missing = active?.state.step
   const repeat = (message?: string) => {
     if (!active) return finish('clarify', '原操作已失效。请重新选择要办理的任务。')
     const { turn: prior, state, expires } = active
+    const nextState: PendingBuild = {
+      ...state,
+      id: t.id,
+      taskId: active.taskId,
+      grantId: state.grantId ?? randomUUID(),
+      grantStatus: 'active',
+      displayTurnIds: [...(state.displayTurnIds ?? [prior.id]).slice(-15), t.id],
+      expires,
+      paused: false,
+    }
     return store.atomic(() => {
-      store.putMeta('pending_build', { ...state, id: t.id, expires })
+      store.putMeta('pending_build', nextState)
       return finish('clarify', message ?? prior.message, {
         pending_task: prior.pending_task,
         suggestions: prior.suggestions,
+        option_items: buildDraftOptions(nextState, t.id, prior.suggestions, prior.pending_task?.target),
       })
     })
   }
@@ -573,7 +662,7 @@ async function execute(
   ) {
     if (!pending || draft(store)?.turn.id !== pending.turn.id)
       return finish('clarify', '当前任务已变化，请重新核对。')
-    const { turn: prior, state } = pending
+    const { turn: prior, state, taskId } = pending
     const work = structuredClone(
       merged ?? state.work ?? initialWork(prior.pending_task!.request, state.query),
     )
@@ -595,9 +684,14 @@ async function execute(
       }
     }
     return store.atomic(() => {
+      const grantId = randomUUID()
       store.putMeta('pending_build', {
         ...state,
         id: t.id,
+        taskId,
+        grantId,
+        grantStatus: 'active',
+        displayTurnIds: [t.id],
         work,
         subject: work.subject ?? state.subject,
         conflict: issues[0],
@@ -612,6 +706,17 @@ async function execute(
       return finish('clarify', '修改尚未合并，旧方案已暂停。请核对最终要保留和调整的内容。', {
         pending_task: prior.pending_task,
         suggestions: ['取消'],
+        option_items: [
+          {
+            label: '取消',
+            query_ref: taskId,
+            action: 'cancel',
+            action_id: grantId,
+            revision: work.revision,
+            ...(prior.pending_task?.target ? { target: prior.pending_task.target } : {}),
+            turn_id: t.id,
+          },
+        ],
       })
     })
   }
@@ -622,11 +727,12 @@ async function execute(
     approve = false,
     revision?: Work,
     reconciled = false,
+    preauthorized = false,
   ) {
     if (
       !pending ||
       draft(store)?.turn.id !== pending.turn.id ||
-      (pending.active && !store.currentTask(pending.turn))
+      (!preauthorized && pending.active && !store.currentTask(pending.turn))
     )
       return finish('clarify', '没有可继续的任务。请先说明需要的应用。')
     const { turn: prior, state, active: isActive } = pending
@@ -664,11 +770,13 @@ async function execute(
           }
         : work
     const needsScope = !!extra && !!state.query && patch?.scope !== 'save'
-    if (revision && task.intent === 'modify') next.reviewOnly = true
+    if ((revision || !isActive || state.reviewRequired) && task.intent === 'modify') next.reviewOnly = true
     const review =
-      (!!revision && !revision.materials && task.intent === 'create') ||
-      !isActive ||
-      (!approve && (!!state.reviewRequired || (!store.simulation && needsScope)))
+      task.intent === 'create'
+        ? (!!revision && !revision.materials) ||
+          !isActive ||
+          (!approve && (!!state.reviewRequired || (!store.simulation && needsScope)))
+        : !approve && !store.simulation && needsScope
     event(
       t,
       'decision',
@@ -700,9 +808,9 @@ async function execute(
       !!state.another,
     )
   }
-  // One approval path for the displayed action, resolve and spoken resumption.
+  // One approval path for structured action selection and spoken resumption.
   // Bind only the active offer. Never merge fields from an acceptance into it.
-  async function useOffer(r?: Resume) {
+  async function useOffer(r?: Resume, structured = false) {
     const state = active?.state,
       offer = state?.offered
     if (active && !offer && r?.relation === 'accept') return repeat()
@@ -717,17 +825,18 @@ async function execute(
       return finish('clarify', '方案已失效，请重新核对。')
     const { query, subject } = state
     const retry = state.step === 'retry'
-    if (!r) {
-      const legacyPreview =
-        store.simulation && state.step === 'approval' && offer.effect === 'preview' && text === approvalChoice
-      if (text !== offer.button && !legacyPreview) return repeat()
-    } else {
+    if (!structured) {
+      const allowedTurns = state.displayTurnIds ?? [active.turn.id]
+      if (!matchesSeenTurn(allowedTurns)) {
+        return rejectSelection('stale_context', '当前待确认方案已更新，未执行。请先核对最新方案。')
+      }
+      if (!r) return repeat()
       const sameObject =
         !r.subject ||
         (!!query &&
           !!subject &&
           (subjectAnswer(query, r.subject) === subject ||
-            r.subject === referenceLabel(query, subject, state.work && fieldLabels(state.work))))
+            r.subject === referenceLabel(query, subject, state.work && fieldLabels(state.work, query))))
       const channel = offer.destination
       const agrees =
         (!r.destination || r.destination === 'unspecified' || r.destination === channel) &&
@@ -761,7 +870,203 @@ async function execute(
         if (!verified) return repeat('尚未执行。请核对当前方案，选择原操作或取消。')
       }
     }
-    return proceed(undefined, undefined, undefined, true)
+    if (state.grantId && !consumeAction(store, state.grantId)) {
+      event(t, 'guard', 'already_consumed', false)
+      return finish('clarify', '该操作已处理，未重复执行。')
+    }
+    return proceed(undefined, undefined, undefined, true, undefined, false, true)
+  }
+  // Build a concise, safe label for stale_context notices without echoing long requests, raw coords, or internal IDs.
+  const briefTaskLabel = (raw?: string) => {
+    if (!raw) return undefined
+    const cleaned = raw
+      .split('\n')[0]
+      .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+      .replace(/\b\d{2,3}\.\d{4,},\d{1,2}\.\d{4,}\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!cleaned) return undefined
+    return cleaned.length > 48 ? cleaned.slice(0, 47) + '…' : cleaned
+  }
+  // Technical rejection NEVER mutates pending_build (id, grantStatus, paused, expires, reviewRequired, offered).
+  function rejectSelection(reason: string, message: string) {
+    const currentGroup = activeCandidateGroup(store)
+    if (reason === 'stale_context') {
+      const cur = currentGroup?.owner === 'draft' ? currentGroup.draft : active
+      const targetName = cur?.turn.pending_task?.target
+        ? apps.find((a) => a.app_id === cur.turn.pending_task!.target!.app_id)?.name
+        : undefined
+      const summary =
+        targetName ??
+        briefTaskLabel(cur?.state.origin ?? cur?.turn.pending_task?.request) ??
+        (currentGroup?.owner === 'lookup'
+          ? briefTaskLabel(store.receipt(currentGroup.ref)?.request.text)
+          : undefined)
+      if (summary) message += ' 当前任务「' + summary + '」。'
+    }
+    event(t, 'guard', reason, false)
+    if (currentGroup?.owner === 'draft') {
+      const cur = currentGroup.draft
+      noteDraftDisplayTurn(store, t.id)
+      return finish('clarify', message, {
+        suggestions: cur.turn.suggestions,
+        option_items: buildChoiceOptions(
+          cur.state.choices,
+          currentGroup.ref,
+          t.id,
+          cur.turn.suggestions,
+          2,
+          {
+            actionId: cur.state.grantId,
+            revision: cur.state.work?.revision ?? 1,
+            target: cur.turn.pending_task?.target,
+          },
+        ),
+      })
+    }
+    if (currentGroup?.owner === 'lookup') {
+      currentGroup.lookup.displayTurnIds = [...(currentGroup.lookup.displayTurnIds ?? []).slice(-15), t.id]
+      const suggestions = currentGroup.choices.map((c) => c.label).slice(0, 3)
+      return finish('clarify', message, {
+        suggestions,
+        option_items: buildChoiceOptions(currentGroup.choices, currentGroup.ref, t.id, suggestions, 3),
+      })
+    }
+    if (active) {
+      noteDraftDisplayTurn(store, t.id)
+      return finish('clarify', message, {
+        suggestions: active.turn.suggestions,
+        option_items: buildDraftOptions(
+          active.state,
+          t.id,
+          active.turn.suggestions,
+          active.turn.pending_task?.target,
+        ),
+      })
+    }
+    return finish('clarify', message)
+  }
+  if (req.selection) {
+    const sel = req.selection
+    const currentGroup = activeCandidateGroup(store)
+    if (sel.action_id && isActionConsumed(store, sel.action_id))
+      return rejectSelection('already_consumed', '该操作已处理，未重复执行。')
+
+    const targetMatches = (expected?: { app_id: string; revision: number }) => {
+      if (sel.target) {
+        if (!expected || sel.target.app_id !== expected.app_id || sel.target.revision !== expected.revision)
+          return false
+      }
+      if (expected && req.app_id && req.app_id !== expected.app_id) return false
+      return true
+    }
+
+    if (sel.action === 'cancel') {
+      const targetDraft = pending?.continuable ? pending : undefined
+      const draftRef = targetDraft ? (targetDraft.state.choiceRef ?? targetDraft.turn.id) : undefined
+      const matchesDraftCancel =
+        !!targetDraft &&
+        (sel.query_ref === draftRef ||
+          sel.query_ref === targetDraft.taskId ||
+          sel.query_ref === targetDraft.turn.id) &&
+        (sel.action_id ? sel.action_id === targetDraft.state.grantId : sel.query_ref === draftRef) &&
+        (!sel.revision || sel.revision === (targetDraft.state.work?.revision ?? 1)) &&
+        targetMatches(targetDraft.turn.pending_task?.target)
+      const matchesLookupCancel =
+        currentGroup?.owner === 'lookup' && sel.query_ref === currentGroup.ref
+      if (!matchesDraftCancel && !matchesLookupCancel)
+        return rejectSelection('stale_selection', '该取消按钮对应的任务已更新或失效，当前任务未受影响。')
+      if (sel.action_id) consumeAction(store, sel.action_id)
+      clearPendingLookup(store)
+      return finish('cancelled', '已取消，没有改动应用。')
+    }
+
+    if (
+      sel.action === 'approve' ||
+      sel.action === 'web' ||
+      sel.action === 'preview' ||
+      sel.action === 'retry'
+    ) {
+      if (!active || !active.state.offered || !active.state.grantId)
+        return rejectSelection('stale_selection', '该确认操作已过期或不属于当前方案，未执行。')
+      const st = active.state
+      const expectedAction =
+        st.step === 'retry'
+          ? 'retry'
+          : st.step === 'web'
+            ? 'web'
+            : st.step === 'approval'
+              ? st.offered!.effect === 'preview'
+                ? 'preview'
+                : 'approve'
+              : undefined
+      const valid =
+        expectedAction === sel.action &&
+        sel.action_id === st.grantId &&
+        (sel.query_ref === active.taskId || sel.query_ref === active.turn.id) &&
+        (sel.revision === undefined || sel.revision === (st.work?.revision ?? 1)) &&
+        targetMatches(active.turn.pending_task?.target) &&
+        st.offered!.space === (store.simulation ? 'simulation' : 'library')
+      if (!valid)
+        return rejectSelection('stale_selection', '该确认按钮对应的是旧方案或已失效，请核对当前最新方案。')
+      return useOffer(undefined, true)
+    }
+
+    if (sel.action === 'proposal') {
+      if (!active || active.state.step !== 'proposal' || !active.state.grantId)
+        return rejectSelection('stale_selection', '该方案确认已过期或已变更，未执行。')
+      const valid =
+        sel.action_id === active.state.grantId &&
+        (sel.query_ref === active.taskId || sel.query_ref === active.turn.id) &&
+        (sel.revision === undefined || sel.revision === (active.state.work?.revision ?? 1)) &&
+        targetMatches(active.turn.pending_task?.target)
+      if (!valid)
+        return rejectSelection('stale_selection', '该方案确认已过期或属于其他任务，请核对当前方案。')
+      if (!consumeAction(store, active.state.grantId))
+        return rejectSelection('already_consumed', '该操作已处理，未重复执行。')
+      return proceed(undefined, undefined, undefined, false, undefined, false, true)
+    }
+
+    if (sel.action === 'lifetime') {
+      if (!active || !lifecycle || !active.state.grantId)
+        return rejectSelection('stale_selection', '该保存确认已过期或已变更，未执行。')
+      const valid =
+        sel.action_id === active.state.grantId &&
+        (sel.query_ref === active.taskId || sel.query_ref === active.turn.id) &&
+        (sel.revision === undefined || sel.revision === (active.state.work?.revision ?? 1))
+      if (!valid)
+        return rejectSelection('stale_selection', '该保存确认已过期或属于其他任务，未执行。')
+      return resolveLifetime(true, true)
+    }
+
+    // Unified candidate choice validation (query_ref is the stable candidate group identity; turn_id is display-only).
+    if (!currentGroup || !sel.choice_ref)
+      return rejectSelection('stale_selection', '该待选项已失效或已完成，请先说明当前需求。')
+    if (sel.query_ref !== currentGroup.ref)
+      return rejectSelection('stale_selection', '所选候选已过期或属于其他任务，请从当前选项重新选择。')
+    if (currentGroup.owner === 'draft') {
+      if (
+        (sel.action_id !== undefined && sel.action_id !== currentGroup.draft.state.grantId) ||
+        (sel.revision !== undefined && sel.revision !== (currentGroup.draft.state.work?.revision ?? 1)) ||
+        !targetMatches(currentGroup.target)
+      )
+        return rejectSelection('stale_selection', '当前任务或应用版本已变化，请从当前选项重新选择。')
+    }
+    if (currentGroup.owner === 'lookup' && sel.action_id)
+      return rejectSelection('stale_selection', '请重新核对当前候选。')
+    const picked = currentGroup.choices.find((c) => c.ref === sel.choice_ref)
+    if (!picked) return rejectSelection('invalid_lookup_choice', '候选引用无效，请从当前选项重新选择。')
+    if (currentGroup.owner === 'draft') {
+      const resolved = resolveDraftCandidate(store, currentGroup.draft, picked, available)
+      if (!resolved.ok) {
+        if (resolved.code === 'permission_denied') return finish('unsupported', resolved.message)
+        if (resolved.code === 'stale_app') return finish('clarify', resolved.message)
+        return rejectSelection('invalid_lookup_choice', resolved.message)
+      }
+      clearPendingLookup(store)
+      return proceed(resolved.subject)
+    }
+    return executePendingLookupChoice(store, turn(req, t, 'answer', ''), currentGroup.lookup, picked, available)
   }
   if (
     !direct &&
@@ -771,21 +1076,6 @@ async function execute(
     store.read(req.app_id).revision !== last.pending_task.target.revision
   )
     return finish('clarify', '原修改已失效，请核对最新版本。')
-  if (!direct && active?.turn.suggestions?.includes(text) && text === '取消')
-    return finish('cancelled', '已取消，没有改动应用。')
-  if (!direct && active && !lifecycle) {
-    if (active.state.offered?.button === text) return useOffer()
-    if (missing === 'proposal' && active.turn.suggestions?.[0] === text) return proceed()
-    // Older simulation clients show the library label. The active offer
-    // still determines the destination and can only create a sandbox preview.
-    if (
-      store.simulation &&
-      missing === 'approval' &&
-      active.state.offered?.effect === 'preview' &&
-      text === approvalChoice
-    )
-      return useOffer()
-  }
   if (req.intent === 'open')
     return req.app_id
       ? openExisting(store, turn(req, t, 'answer', ''), req.app_id)
@@ -799,12 +1089,22 @@ async function execute(
   if (!model?.enabled() && !direct && unique)
     return finish('clarify', '模型不可用，应用未改动。', { choices: choices() })
   if (direct && !model?.enabled()) return finish('clarify', '模型不可用，未执行。')
-  const result = await personal(store, turn(req, t, 'answer', ''), model, available)
+  const result = await personal(store, turn(req, t, 'answer', ''), model, available, () =>
+    rejectSelection('stale_context', '当前任务已更新，请先核对最新内容。'),
+  )
   if ('kind' in result && result.kind === 'suggestion') {
     const { id, revision, action } = result
     const card = currentOffer(store)?.card
     if (!card || id !== card.id || revision !== card.revision || store.latest()?.id !== last?.id)
       return finish('clarify', '建议已更新，未执行。')
+    if (
+      action === 'accept' &&
+      last &&
+      !matchesSeenTurn([last.id])
+    ) {
+      event(t, 'guard', 'stale_context', false)
+      return finish('clarify', '当前预览建议已更新，未执行。请先核对最新预览卡。')
+    }
     if (
       action === 'accept' &&
       (!card.preview ||
@@ -844,7 +1144,10 @@ async function execute(
       (missing === 'web' || missing === 'approval') &&
       (result.subject === missing || result.subject === 'create')
     ) {
-      if (!accept) return finish('cancelled', '已取消，没有改动应用。')
+      if (!accept) {
+        clearPendingLookup(store)
+        return finish('cancelled', '已取消，没有改动应用。')
+      }
       return useOffer({ kind: 'resume_builder', relation: 'accept' })
     }
     if (result.subject === 'create') return resolveLifetime(accept)
@@ -860,6 +1163,10 @@ async function execute(
           : '未执行。请在对应卡片确认原方案，或单独说明需要的变更。',
       )
     const action = last.memory_review?.change.action === 'delete' ? 'delete' : result.subject
+    if (!matchesSeenTurn([last.id])) {
+      event(t, 'guard', 'stale_context', false)
+      return finish('clarify', '当前待确认卡片已更新，未执行。请先核对最新方案。')
+    }
     if (accept) {
       const verified = await verifyConsent(model, t, text, action, {
         request: last.request.text,
@@ -933,6 +1240,26 @@ async function execute(
     const { state, turn: prior } = pending
     const source = state.query
     const grounded = !r.source || r.source === source
+    if (r.params) {
+      if (
+        !source ||
+        !active ||
+        !grounded ||
+        state.step !== 'subject' ||
+        !state.work ||
+        state.conflict ||
+        !['supply', 'correct'].includes(r.relation ?? '') ||
+        r.items ||
+        r.resolutions ||
+        r.scope === 'once'
+      )
+        return repeat()
+      const next = mergeProjection(state.work, text, source, r)
+      if (!next) return holdConflict(r.changes)
+      next.partial = r.params
+      state.work = next
+      return repeat(subjectQuestion(source))
+    }
     if (
       r.relation === 'correct' &&
       !r.resolutions &&
@@ -1035,10 +1362,16 @@ async function execute(
       )
       return proceed(object, undefined, patch, false, next, true)
     }
-    if (r.relation === 'cancel' && grounded) return finish('cancelled', '已取消，没有改动应用。')
+    if (r.relation === 'cancel' && grounded) {
+      clearPendingLookup(store)
+      return finish('cancelled', '已取消，没有改动应用。')
+    }
     if (state.conflict)
       return holdConflict(undefined, grounded && source ? objectFromReply(source, r) : undefined)
-    if (r.relation === 'pause' && grounded) return finish('answer', '原需求已暂存，恢复时会重新核对。')
+    if (r.relation === 'pause' && grounded) {
+      pauseDraft(store)
+      return finish('answer', '原需求已暂存，恢复时会重新核对。')
+    }
     if (!active && (!grounded || r.relation !== 'resume'))
       return finish('clarify', '之前的任务已暂停。如要接着处理，请明确恢复原任务。')
     if (
@@ -1069,7 +1402,7 @@ async function execute(
     // Only a plain answer to the active object question can carry forward scope.
     const plainSupply =
       state.step === 'subject' &&
-      r.relation === 'supply' &&
+      (r.relation === 'supply' || !!r.choice_ref) &&
       !r.exclude?.length &&
       (!r.destination || r.destination === 'unspecified' || r.destination === state.task?.destination)
     if (
@@ -1149,7 +1482,7 @@ async function execute(
         exclude: r.exclude,
       }),
     }
-    return proceed(value, value ? text : undefined, patch)
+    return proceed(value, r.choice_ref ? undefined : value ? text : undefined, patch)
   }
   if ('recover' in result) {
     // Neither malformed metadata nor an invented receipt can select a new
@@ -1291,6 +1624,7 @@ export async function generate(
   const finish = (kind: ChatTurn['kind'], message: string, extra?: Partial<ChatTurn>) =>
     store.record(turn(req, t, kind, message, extra), !prior)
   function create(version: AppVersion, message: string) {
+    if (!compatible(version.config, available)) return finish('unsupported', '应用权限已变化，未保存。')
     if (!another) {
       const matches = similarApps(store, version)
       if (matches.length)
@@ -1324,9 +1658,9 @@ export async function generate(
         '已创建「' +
         version.config.name +
         '」。' +
-        ('dataRelay' in available && available.dataRelay
+        (deliveryMode(version.config,available)==='dynamic'
           ? '同步后可在眼镜前台定时读取，授权到期后需重新同步。'
-          : 'nbaSnapshot' in available && available.nbaSnapshot
+          : deliveryMode(version.config,available)==='snapshot'
             ? '网页可刷新，眼镜仅显示快照，更新须重新同步。'
             : '仅支持 Web 前台查看，无法同步到眼镜。')
     // Approval text is a receipt, never the purpose of the new app.
@@ -1337,7 +1671,7 @@ export async function generate(
           ? [
               dataSubject(q),
               ...Object.values(version.config.components).flatMap((c) =>
-                c.type === 'Data' ? [dataFields[c.field].label] : [],
+                c.type === 'Data' ? [fieldLabel(q.source,c.field)] : [],
               ),
             ].join(' · ')
           : work.request
@@ -1365,7 +1699,8 @@ export async function generate(
     Date.now() >= expires ||
     (prior &&
       (resumed
-        ? draft(store)?.turn.id !== prior.id || (!resumed.review && !store.currentTask(prior))
+        ? draft(store)?.turn.id !== prior.id ||
+          (!resumed.review && !(resumed.task.reviewOnly && draft(store)?.continuable) && !store.currentTask(prior))
         : !store.currentTask(prior)))
   let bound = requirements?.binding?.subject ?? resumed?.subject ?? handover?.work?.subject
   const web = resumed?.web
@@ -1444,12 +1779,17 @@ export async function generate(
     requirements?.binding?.source ?? pendingQuery ?? stable?.config.data?.source ?? constraints?.source
   const sourceId = querySource && sourceEnabled(available, querySource) ? querySource : undefined
   const work = merged ?? initialWork(text, sourceId, constraints?.selection)
+  if (constraints?.partial) work.partial = constraints.partial
   bound ??= work.subject ?? constraints?.subject
   const priorQuery = stable?.config.data && querySelection(stable.config.data)
-  const options =
-    sourceId &&
-    dataOptions(sourceId, work.range ?? constraints?.range ?? requirements?.range ?? priorQuery?.mode)
+  const options = sourceId
+    ? dataOptions(sourceId, work.range ?? constraints?.range ?? requirements?.range ?? priorQuery?.mode)
+    : undefined
   if (options?.mode) work.range = options.mode
+  if (!bound && sourceId && work.partial && continuation?.step === 'subject') {
+    const partialQuery = makeQuery(sourceId, work.partial, options?.mode)
+    if (partialQuery) bound = querySelection(partialQuery).subject
+  }
   if (
     (!merged || handover?.work?.citations?.length) &&
     !stable &&
@@ -1472,13 +1812,17 @@ export async function generate(
     return finish('clarify', '默认选择已变化，没有保存。请重新选择查询对象。')
   if (preference) bound = preference
   const refs = bound ? [bound] : []
-  if (refs.length === 1) work.subject = refs[0]
+  if (refs.length === 1) {
+    work.subject = refs[0]
+    delete work.partial
+  }
   function waitFor(
     kind: 'clarify' | 'unsupported' | 'error',
     message: string,
     step?: PendingBuild['step'],
     suggestions?: string[],
     query = sourceId,
+    extraState?: Partial<Pick<PendingBuild, 'choices' | 'choiceRef' | 'choiceSlot' | 'choiceExpires'>>,
   ) {
     const task: BuildTask = {
       ...constraints,
@@ -1491,8 +1835,15 @@ export async function generate(
     if (trial) return finish(kind, message)
     if (expiredTask() || text.length > 3000) return finish(kind, '无法继续该任务，尚未保存。请重新提出需求。')
     return store.atomic(() => {
+      clearPendingLookup(store)
+      const grantId = randomUUID()
+      const taskId = continuation?.taskId ?? prior?.id ?? t.id
       const state: PendingBuild = {
         id: t.id,
+        taskId,
+        grantId,
+        grantStatus: 'active',
+        displayTurnIds: [t.id],
         task,
         work,
         expires,
@@ -1500,6 +1851,7 @@ export async function generate(
         web,
         step,
         query: step ? query : undefined,
+        ...(extraState ?? {}),
         offered:
           suggestions?.[0] && (step === 'approval' || step === 'web' || step === 'retry')
             ? {
@@ -1520,10 +1872,11 @@ export async function generate(
         subject: bound ?? (refs.length === 1 ? refs[0] : undefined),
         origin: continuation?.origin ?? pending?.request ?? text,
       }
+      const option_items = buildDraftOptions(state, t.id, suggestions, pending_task.target)
       store.stage(state, prior?.id)
       const question = step && step !== 'retry' && constraints?.dialogue?.[step]
       if (question && step !== 'fields') rememberFacts(t, { question: { step, text: question } })
-      return finish(kind, message, { pending_task, suggestions })
+      return finish(kind, message, { pending_task, suggestions, ...(option_items ? { option_items } : {}) })
     })
   }
   function ask(message: string, suggestions?: string[], query?: DataSource) {
@@ -1542,7 +1895,7 @@ export async function generate(
         : id
           ? '当前只能在网页查看这项数据，无法同步到眼镜。'
           : '当前只能在网页使用，无法同步到眼镜。'
-    const subject = id && refs[0] ? referenceLabel(id, refs[0], fieldLabels(work)) : ''
+    const subject = id && refs[0] ? referenceLabel(id, refs[0], fieldLabels(work, sourceId)) : ''
     return waitFor(
       'unsupported',
       why +
@@ -1581,11 +1934,18 @@ export async function generate(
     return waitFor(
       'clarify',
       '当前查询范围与展示选择不兼容。请从以下字段中选择一至两项：' +
-        availableFields.map((k) => dataFields[k as keyof typeof dataFields].label).join('、') +
+        availableFields.map((k) => fieldLabel(sourceId, k)).join('、') +
         '。',
       'fields',
       ['取消'],
     )
+  }
+  let identity = refs[0] ?? priorQuery?.subject
+  let effectiveQuery: ReturnType<typeof boundQuery> | undefined
+  if (sourceId && identity) {
+    effectiveQuery = boundQuery(sourceId, identity, options?.mode)
+    if (!effectiveQuery || directory(available)?.permits(effectiveQuery, 'bind') === false)
+      return finish('unsupported', '此查询未获应用绑定权限，未保存。')
   }
   if (checks.material?.mode === 'missing') return askForSource()
   if (sourceId && !trial && (refs.length > 1 || ((!stable || constraints?.needsSubject) && !refs.length))) {
@@ -1607,15 +1967,87 @@ export async function generate(
     event(t, 'guard', store.simulation ? '模拟库预览' : web ? '仅网页保存与预览' : '已核对数据来源和可用端')
   if (previewOnly && constraints.exclude?.includes('web'))
     return finish('clarify', '试用仅在当前网页运行，未保存或投递。')
+  async function runPrepare() {
+    if (!sourceId || !effectiveQuery || trial) return
+    const svc = directory(available)
+    if (!svc) return
+    const prep = await svc.prepare(effectiveQuery, 'bind')
+    if (expiredTask()) return finish('clarify', '原任务已失效，没有保存变更。')
+    if (stable && store.read(stable.app_id).revision !== stable.revision)
+      return finish('clarify', '应用版本已变化，请基于最新版本重新核对。')
+    if (prep.status === 'failed') {
+      event(t, 'guard', 'prepare.' + prep.code, false)
+      rememberFacts(t, {
+        lookup: { status: 'unavailable', source: sourceId, reason: prep.code, detail: prep.message },
+        operation,
+      })
+      if (prep.code === 'permission_denied')
+        return finish('unsupported', '此查询未获应用绑定权限，未保存。')
+      return waitFor('clarify', prep.message, 'subject', ['取消'], sourceId)
+    }
+    if (prep.status === 'ambiguous') {
+      const specInput = dataSpec(sourceId)?.input
+      const baseParams = prep.partialResolved
+        ? mergeParams(queryParams(effectiveQuery), prep.partialResolved, specInput)
+        : queryParams(effectiveQuery)
+      work.partial = baseParams
+      delete work.subject
+      bound = undefined
+      refs.length = 0
+      const numbered = prep.choices.map((c, i) => ({
+        ref: 'C' + (i + 1),
+        label: c.label,
+        patch: c.patch,
+        ...((c.slot ?? prep.slot) ? { slot: c.slot ?? prep.slot } : {}),
+      }))
+      event(t, 'guard', 'prepare.ambiguous', false)
+      rememberFacts(t, {
+        lookup: {
+          status: 'ambiguous',
+          source: sourceId,
+          reason: prep.code,
+          detail: prep.message,
+          candidates: numbered.map(({ ref, label }) => ({ ref, label })),
+        },
+        operation,
+      })
+      const suggestions = [...numbered.slice(0, 2).map((c) => c.label), '取消']
+      return waitFor('clarify', prep.message, 'subject', suggestions, sourceId, {
+        choices: numbered,
+        choiceRef: t.id,
+        choiceSlot: prep.slot,
+        choiceExpires: store.clock() + 900000,
+      })
+    }
+    const resolvedQuery = makeQuery(sourceId, prep.params, options?.mode)
+    if (!resolvedQuery || !svc.permits(resolvedQuery, 'bind'))
+      return finish('unsupported', '此查询未获应用绑定权限，未保存。')
+    effectiveQuery = resolvedQuery
+    const resolvedSubject = querySelection(resolvedQuery).subject
+    identity = resolvedSubject
+    bound = resolvedSubject
+    work.subject = resolvedSubject
+    delete work.partial
+    refs.length = 0
+    refs.push(resolvedSubject)
+    event(t, 'guard', 'prepare.resolved')
+    return undefined
+  }
+  // Optional adapter-defined binding preparation (e.g. resolving/disambiguating endpoints or IDs)
+  // runs BEFORE approval, Builder, save, or confirmable proposal creation. Sources without prepare() skip with 0 I/O.
+  if (!collectOnly) {
+    const preparedTurn = await runPrepare()
+    if (preparedTurn) return preparedTurn
+  }
   if (collectOnly || (!previewOnly && (resumed?.review || (handover?.work && fresh && !handover.adopted)))) {
-    const who = sourceId && refs[0] ? subjectLabel(sourceId, refs[0]) : ''
+    const who = effectiveQuery ? dataSubject(effectiveQuery) : sourceId && refs[0] ? subjectLabel(sourceId, refs[0]) : ''
     return waitFor(
       'clarify',
       '请核对' +
         who +
         '的方案：' +
         (work.defaulted ? '默认展示' : '') +
-        (fieldLabels(work)?.join('、') ?? text) +
+        (fieldLabels(work, sourceId)?.join('、') ?? text) +
         '。确认' +
         (store.simulation
           ? '生成模拟预览'
@@ -1766,7 +2198,7 @@ export async function generate(
       const expected = refs[0] ?? priorQuery?.subject
       if (!expected) missingLocation = subjectQuestion(q.source)
       if (!expected || expected !== actual.subject || actual.mode !== options?.mode) {
-        const key = sources[q.source].subjectKey
+        const key = dataSpec(q.source)?.subjectKey??'params'
         rememberFacts(t, {
           query_difference: {
             expected,
@@ -1781,7 +2213,7 @@ export async function generate(
             {
               layer: 'logic',
               path: '/data/' + key,
-              code: key === 'city' ? 'city_source' : 'query_source',
+              code: dataSpec(q.source)?.objectError??'query_source',
               message: '核对已选的注册对象和查询范围，不得猜测或替换。',
             },
           ],
@@ -1895,7 +2327,7 @@ export async function generate(
       allowed: options,
       required_fields: wantedFields,
       display: Object.values(v.config.components).flatMap((c) =>
-        c.type === 'Data' ? [{ slot: c.slot, field: c.field, label: dataFields[c.field].label }] : [],
+        c.type === 'Data' ? [{ slot: c.slot, field: c.field, label: fieldLabel(query.source, c.field) }] : [],
       ),
       refresh_inputs: probes
         .filter((p) =>
@@ -1914,7 +2346,7 @@ export async function generate(
             slots: Object.fromEntries(
               Object.entries(slots).map(([key, x]) => [
                 key,
-                x.type === 'Data' ? { type: x.type, field: x.field, label: x.label } : x,
+                x.type === 'Data' ? { type: x.type, field: x.field, label: x.label, unit:x.unit, kind:x.kind } : x,
               ]),
             ),
           },
@@ -1982,6 +2414,7 @@ export async function generate(
     return reason
   }
   function reviewEdit(v: AppVersion, message: string, expected: Record<string, number>) {
+    if (!compatible(v.config, available)) return finish('unsupported', '应用权限已变化，原版本未改动。')
     if (expiredTask()) return finish('clarify', '原任务已失效，没有修改应用。')
     if (store.read(stable!.app_id).revision !== stable!.revision)
       return finish('clarify', '目标版本已变化，请基于最新版本重新修改。')
@@ -2096,7 +2529,8 @@ export async function generate(
         ...(sourceId && {
           data_request: {
             source: sourceId,
-            subject_key: sources[sourceId].subjectKey,
+            subject_key: dataSpec(sourceId)?.subjectKey ?? 'params',
+            ...(effectiveQuery && 'params' in effectiveQuery && { params: effectiveQuery.params }),
             required_fields: wantedFields,
             mode: work.range,
             subject_basis: preference
@@ -2106,7 +2540,7 @@ export async function generate(
                 : bound
                   ? 'task'
                   : 'version',
-            subject: refs[0] ?? priorQuery?.subject,
+            subject: dataSpec(sourceId)?.subjectKey ? identity : undefined,
             available_fields: options?.fields,
             binding: requirements?.binding,
           },

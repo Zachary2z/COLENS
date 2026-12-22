@@ -1,6 +1,6 @@
 import type { Message } from './agent.ts'
 import { Problem } from './store.ts'
-import { summary } from './progress.ts'
+import { replyDelta, summary } from './progress.ts'
 
 // Identity-bound continuation. Not enumerable, persisted, or copied into traces.
 const sealed = new WeakMap<Message, string>()
@@ -12,7 +12,40 @@ export function retain(message: Message, cipher?: string) {
 }
 const invalid = () => new Problem(502, '模型流不完整，无法核实本次输出')
 type Tool = NonNullable<Message['tool_calls']>[number]
-export async function completionStream(res: Response, publicTurn: boolean) {
+
+// Only decode a top-level conversational answer. JSON.parse defers partial
+// escapes and nested/unfinished objects without interpreting JSON as prose.
+function chatPrefix(content: string): string | undefined {
+  // Allow JSON escape sequences in an 8192-character answer plus envelope.
+  if (content.length > 65536) return
+  let answer
+  try {
+    answer = JSON.parse(content)
+  } catch {
+    try {
+      answer = JSON.parse(content + '"}')
+    } catch {
+      return
+    }
+  }
+  if (
+    answer?.kind === 'answer' &&
+    typeof answer.message === 'string' &&
+    answer.message.length <= 8192 &&
+    (answer.follow_up === undefined || answer.follow_up === 'discussion') &&
+    (answer.effect === undefined || answer.effect === 'none') &&
+    Object.keys(answer).every((k) =>
+      ['kind', 'message', 'follow_up', 'relation', 'link', 'effect'].includes(k),
+    )
+  )
+    return answer.message
+}
+
+export async function completionStream(
+  res: Response,
+  publicTurn: boolean,
+  preview: false | 'chat' | 'search' = false,
+) {
   if (!res.body || !res.headers.get('content-type')?.startsWith('text/event-stream')) throw invalid()
   const reader = res.body.getReader(),
     decoder = new TextDecoder('utf-8', { fatal: true })
@@ -26,6 +59,22 @@ export async function completionStream(res: Response, publicTurn: boolean) {
     usage,
     done = false
   const tools: Tool[] = []
+  let sent = 0
+  function previewText() {
+    if (!preview || tools.length) return
+    const text = preview === 'chat' ? chatPrefix(content) : content
+    if (!text || text.length <= sent || text.length > 65536) return
+    // Never expose an incomplete surrogate or a split reasoning tag.
+    const delta = text.slice(sent)
+    if (/[\uD800-\uDBFF]$|<\/?think(?:ing)?\b/i.test(delta)) return
+    const bracket = delta.lastIndexOf('<')
+    if (bracket >= 0) {
+      const tail = delta.slice(bracket).toLowerCase()
+      if ('<thinking'.startsWith(tail) || '</thinking'.startsWith(tail)) return
+    }
+    replyDelta(delta)
+    sent = text.length
+  }
   function frame(data: string) {
     if (done) throw invalid()
     if (data === '[DONE]') {
@@ -75,7 +124,10 @@ export async function completionStream(res: Response, publicTurn: boolean) {
         summary(abstract.trim())
       abstract = ''
     }
-    if (text) content += text
+    if (text) {
+      content += text
+      if (!calls?.length) previewText()
+    }
     for (const call of calls ?? []) {
       const i = call.index
       if (

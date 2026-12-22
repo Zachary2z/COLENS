@@ -1,8 +1,9 @@
 import {
-  dataFields,
+  fieldLabel,
   resolve,
   reviewUpdate,
-  sources,
+  dataSubject,
+  canonical,
   type Action,
   type AppConfig,
   type AppVersion,
@@ -42,9 +43,9 @@ function query(c: AppConfig) {
   const d = c.data
   return !d
     ? ''
-    : 'team' in d
-      ? sources[d.source].teams[d.team].label + (d.mode === 'next' ? ' · 下一场' : ' · 最近比赛')
-      : d.city
+    : 'params' in d
+      ? [d.source, canonical(d.params), d.mode].filter(Boolean).join(' · ')
+      : dataSubject(d)
 }
 const logs = (a?: Action) => a?.steps.filter((x) => x.op === 'log.append') ?? []
 const other = (a?: Action) => a?.steps.filter((x) => x.op !== 'log.append') ?? []
@@ -188,7 +189,7 @@ export function describeChange(stable: AppVersion, change: Change): Summary | nu
     const fields = (c: AppConfig) =>
       Object.values(c.components).map((x) =>
         x.type === 'Data'
-          ? dataFields[x.field].label
+          ? fieldLabel(c.data?.source, x.field)
           : 'label' in x
             ? x.label
             : { Text: '正文', Step: '步骤', List: '清单' }[x.type],

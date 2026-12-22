@@ -2,7 +2,7 @@
 // No client URL, provider credentials, write routes, or access to Studio.
 import Fastify from 'fastify'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { DataQuerySchema, dataQueryKey, isServerData, type DataQuery, type DataResult } from '@lensforge/core'
+import { DataQuerySchema, dataQueryKey, dataSpec, type DataQuery, type DataResult } from '@lensforge/core'
 
 export function dataRelay<Q extends DataQuery>(
   binding: Q,
@@ -18,9 +18,10 @@ export function dataRelay<Q extends DataQuery>(
     expires - now() > 3600000
   )
     throw Error('Invalid grant')
-  const query: Q = { ...binding }
+  const query: Q = structuredClone(binding)
   Object.freeze(query)
-  if (!DataQuerySchema.safeParse(query).success || !isServerData(query)) throw Error('Invalid binding')
+  if (!DataQuerySchema.safeParse(query).success || dataSpec(query.source)?.device !== 'snapshot')
+    throw Error('Invalid binding')
   const expected = Buffer.from('Bearer ' + token)
   const api = Fastify({ bodyLimit: 512, exposeHeadRoutes: false })
   let next = 0
@@ -32,7 +33,7 @@ export function dataRelay<Q extends DataQuery>(
     if (req.url !== '/data') return res.code(400).send({ error: 'fixed_query' })
     if (now() < next) return res.code(429).send({ error: 'rate' })
     next = now() + 3000
-    const result = await read(query)
+    const result = await read(structuredClone(query))
     if (now() >= expires || (result.snapshot && dataQueryKey(result.snapshot.query) !== dataQueryKey(query)))
       return res.code(503).send({ error: 'unavailable' })
     return result

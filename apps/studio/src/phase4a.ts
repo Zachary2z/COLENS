@@ -1,6 +1,6 @@
 import { createRuntime } from '@lensforge/core'
 import type { AppSummary, AppVersion } from '@lensforge/core'
-import { dataFields, dataSubject } from '@lensforge/core/runtime'
+import { fieldLabel, dataSubject } from '@lensforge/core/runtime'
 import { formatClock } from './format'
 import { loadLocalSnapshot } from './storage'
 
@@ -24,17 +24,17 @@ export function describeAppPurpose(layout?: AppSummary['layout'], version?: AppV
     if (config.data && types.includes('Data')) {
       const labels = comps
         .filter((c): c is Extract<(typeof comps)[number], { type: 'Data' }> => c.type === 'Data')
-        .map((c) => dataFields[c.field]?.label)
+        .map((c) => fieldLabel(config.data?.source, c.field))
         .filter((l): l is string => Boolean(l))
       const uniqueLabels = Array.from(new Set(labels))
       const subject = dataSubject(config.data)
       if (uniqueLabels.length === 1) {
-        return `外部数据 · 查看${subject}${uniqueLabels[0]}，支持表冠刷新`
+        return `外部数据 · 查看${subject}${uniqueLabels[0]}`
       }
       if (uniqueLabels.length >= 2) {
-        return `外部数据 · 同屏查看${subject}${uniqueLabels.slice(0, 2).join('与')}，支持表冠刷新`
+        return `外部数据 · 同屏查看${subject}${uniqueLabels.slice(0, 2).join('与')}`
       }
-      return `外部数据 · 查看${subject}动态信息，支持表冠刷新`
+      return `外部数据 · 查看${subject}动态信息`
     }
 
     // 2. Single-focus apps by actual component type

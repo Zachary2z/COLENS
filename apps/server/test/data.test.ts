@@ -526,3 +526,33 @@ test('web-only data mode denies sync before creating a delivery ticket', async (
   assert.equal((await api.inject({ method: 'POST', url: '/api/sync', payload })).statusCode, 409)
   assert.equal(store.delivery(v.app_id), undefined)
 })
+
+test('weather: fresh temperature despite missing wind',async t=>{
+ let now=at,n=0
+ const body=structuredClone(raw)
+ const displays=[]
+ const read=dataClient(async ()=>{n++;return Response.json(body)},()=>now)
+ for(const [time,temp,wind] of [['14:15',20,10.7],['14:30',23,null],['14:45',24,12]]){
+  Object.assign(body.current,{time:'2026-12-17T'+time,temperature_2m:temp,wind_speed_10m:wind})
+
+  const result=await read(query,true)
+  const frame=createRuntime(prepareVersion(version()).value,()=>now).dispatch()
+  const out=projectData(frame.view,config,result,now)
+  assert.equal(result.status,'fresh')
+  assert.equal(result.snapshot.values.wind_speed_10m?.value,wind??undefined)
+  displays.push(out.slots.content.display)
+  now+=900000
+ }
+ assert.equal(n,3)
+ assert.deepEqual(displays,["20.0°C","23.0°C","24.0°C"])
+})
+test('independent observation and forecast sections may be absent without losing the other',()=>{
+ const noHourly={...raw,hourly:undefined,hourly_units:undefined}
+ const noCurrent={...raw,current:undefined,current_units:undefined}
+ const first=parseWeather(query,JSON.stringify(noHourly),at)
+ const second=parseWeather(query,JSON.stringify(noCurrent),at)
+ assert.equal(first.values.temperature_2m.value,20)
+ assert.equal(first.values.precipitation_probability,undefined)
+ assert.deepEqual(Object.keys(second.values),['precipitation_probability'])
+ assert.throws(()=>parseWeather(query,JSON.stringify({...noCurrent,hourly:undefined}),at))
+})

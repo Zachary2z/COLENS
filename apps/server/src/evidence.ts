@@ -87,7 +87,10 @@ export function observations(store: Store) {
     since = now - config(store).history_days * day
   const rows = store.db
     .prepare(
-      `SELECT e.*, t.data AS turn FROM event_log e LEFT JOIN turns t ON t.id=e.turn_id
+      `SELECT e.*, t.data AS turn, tr.data AS trace_data
+ FROM event_log e
+ LEFT JOIN turns t ON t.id=e.turn_id
+ LEFT JOIN traces tr ON tr.id=e.turn_id
  WHERE e.at_ms BETWEEN ? AND ?
    AND json_valid(e.params) AND json_valid(e.result)
  ORDER BY e.at_ms DESC,e.seq DESC LIMIT 1000`,
@@ -106,27 +109,46 @@ export function observations(store: Store) {
     const resultData = JSON.parse(String(row.result))
     const simulated = store.simulation && row.source === 'simulation.import'
     if (!simulated) {
-      if (!resultData || !row.turn || !['studio.command', 'studio.chat'].includes(String(row.source)))
-        continue
-      const turn: ChatTurn = JSON.parse(String(row.turn))
-      const actual = turn.tools?.[0]
-      const basis = row.source === 'studio.command' ? 'direct_command' : 'structured_decision'
-      if (
-        !actual ||
-        actual.revision !== resultData.revision ||
-        (row.source === 'studio.command') !== Boolean(turn.request.tool) ||
-        (spec.policy.effect === 'create' ? actual.revision !== 1 : p.base_revision !== actual.revision - 1) ||
-        seen.has(turn.id) ||
-        actual.id !== row.target_id ||
-        actual.kind !== spec.kind ||
-        turn.kind !== 'answer' ||
-        p.basis !== basis ||
-        !turn.trace.events.some(
-          (e) => e.step === 'tool' && e.ok && e.detail === op + ' · v' + actual.revision,
+      if (row.source === 'studio.tool') {
+        if (!resultData || !row.trace_data) continue
+        const tr: ExecutionTrace = JSON.parse(String(row.trace_data))
+        if (
+          spec.policy.effect === 'create' ||
+          tr.id !== row.turn_id ||
+          tr.outcome !== 'tool_action' ||
+          seen.has(tr.id) ||
+          p.basis !== 'tool_action' ||
+          typeof p.action_id !== 'string' ||
+          p.base_revision !== resultData.revision - 1 ||
+          resultData.id !== row.target_id ||
+          resultData.kind !== spec.kind ||
+          !tr.events.some((e) => e.step === 'tool' && e.ok && e.detail === op + ' · v' + resultData.revision)
         )
-      )
-        continue
-      seen.add(turn.id)
+          continue
+        seen.add(tr.id)
+      } else {
+        if (!resultData || !row.turn || !['studio.command', 'studio.chat'].includes(String(row.source)))
+          continue
+        const turn: ChatTurn = JSON.parse(String(row.turn))
+        const actual = turn.tools?.[0]
+        const basis = row.source === 'studio.command' ? 'direct_command' : 'structured_decision'
+        if (
+          !actual ||
+          actual.revision !== resultData.revision ||
+          (row.source === 'studio.command') !== Boolean(turn.request.tool) ||
+          (spec.policy.effect === 'create' ? actual.revision !== 1 : p.base_revision !== actual.revision - 1) ||
+          seen.has(turn.id) ||
+          actual.id !== row.target_id ||
+          actual.kind !== spec.kind ||
+          turn.kind !== 'answer' ||
+          p.basis !== basis ||
+          !turn.trace.events.some(
+            (e) => e.step === 'tool' && e.ok && e.detail === op + ' · v' + actual.revision,
+          )
+        )
+          continue
+        seen.add(turn.id)
+      }
     }
     const target = String(row.target_id) + (resultData.item_id ? '/' + resultData.item_id : '')
     // Corrections are facts, not recurring needs. Conservatively exclude the

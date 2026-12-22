@@ -414,7 +414,7 @@ export function requestedPreview(
     material: checks.material,
     integrity: { replay: checks.replay, literalTokens: checks.literalTokens },
     preferenceSource,
-    binding: data && { source: data.source, subject: 'team' in data ? data.team : data.city, fields },
+    binding: data && { source: data.source, subject: querySelection(data).subject, fields },
     range: data && 'mode' in data ? data.mode : undefined,
   }
   return publishPreview(store, offer, card, candidate, available, t)

@@ -7,9 +7,10 @@ import {
   type TempToolAction,
   type TempToolState,
   type TempToolView,
+  type ToolActionInput,
   type ChatTurn,
 } from '@lensforge/core'
-import { event, Problem, type Store } from './store.ts'
+import { event, Problem, trace, type Store } from './store.ts'
 
 type Kind = TempCommand['kind']
 type State<K extends Kind> = Extract<TempToolState, { kind: K }>
@@ -251,6 +252,65 @@ function resultText(state: TempToolState, now: number) {
     Math.ceil(remaining / 1000) +
     ' 秒。'
   )
+}
+
+// In-place tool card button action: executes only an action genuinely offered by toolView(),
+// updates tool state + event_log + trace atomically, and NEVER writes a chat turn or touches pending_build.
+export function runToolAction(store: Store, input: ToolActionInput): TempToolView {
+  const start = Date.now()
+  return store.atomic(() => {
+    const now = store.clock()
+    const old = store.tool(input.id)
+    if (!old || old.revision !== input.revision)
+      return invalid('找不到当前版本的临时工具，请刷新后重试。')
+    const view = toolView(old, now)
+    const action = view.actions.find((a) => a.id === input.action_id)
+    if (!action) return invalid('当前工具状态不支持此操作，请刷新后重试。')
+    const command = action.command
+    if (command.op === 'start' || command.op === 'query')
+      return invalid('该入口仅支持工具卡内直接操作。')
+    const spec = registry[command.kind]
+    const resultName = command.kind + '.' + command.op
+    const result = spec.execute(command, now, currentTool(old, now))
+    store.putTool(result)
+    const t = trace()
+    t.outcome = 'tool_action'
+    const summary =
+      result.kind === 'note'
+        ? {
+            revision: result.revision,
+            count: result.items.length,
+            item_id: command.op === 'replace' ? command.item_id : result.items.at(-1)?.id,
+          }
+        : result
+    const params =
+      command.kind === 'note'
+        ? {
+            text_length: command.text.length,
+            item_id: command.op === 'replace' ? command.item_id : undefined,
+          }
+        : command
+    const effect = spec.actions.find((a) => a.op === command.op)!.policy.effect
+    event(t, 'tool', resultName + ' · v' + result.revision, true, start)
+    store.log(t)
+    store.toolEvent(
+      t.id,
+      store.behaviorNow(),
+      'studio.tool',
+      result.kind,
+      command.op,
+      result.id,
+      {
+        ...params,
+        effect,
+        basis: 'tool_action',
+        action_id: action.id,
+        base_revision: old.revision,
+      },
+      summary,
+    )
+    return toolView(result, now)
+  })
 }
 
 // One successful command, snapshot, event, trace and conversation turn commit together.

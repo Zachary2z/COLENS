@@ -10,6 +10,7 @@ import { deviceServer } from './device.ts'
 import { push } from './push.ts'
 import { builderUpgrade, policyFor } from './inference.ts'
 import { qwen, roleModels } from './agent.ts'
+import { readBudget, reserveBudget } from './budget.ts'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const dir = join(root, 'apps/server/data')
@@ -19,8 +20,11 @@ const store = new Store(join(dir, process.env.LF_DEMO === '1' ? 'demo.sqlite' : 
 const mode = process.env.LF_SYNC
 const limit = Number(process.env.LF_MODEL_LIMIT ?? 0)
 if (!Number.isSafeInteger(limit) || limit < 0) throw Error('LF_MODEL_LIMIT 必须是非负整数')
+const budgetFile = process.env.LF_BUDGET_FILE?.trim() || undefined
 let calls = 0
-const active = () => calls < limit
+const active = () => (budgetFile ? (readBudget(budgetFile).counts.qwen ?? 0) < limit : calls < limit)
+const reserveModel = (role: string) =>
+  budgetFile ? reserveBudget(budgetFile, 'qwen', limit, role).ok : active() && ++calls > 0
 for (const key of ['LF_RUNTIME_MODEL', 'LF_PERSONAL_MODEL', 'LF_BUILDER_MODEL']) {
   if (process.env[key] !== undefined && !process.env[key]?.trim())
     throw Error(key + ' 不能留空，请移除该项或填写型号')
@@ -37,8 +41,9 @@ const configured = (
           DASHSCOPE_API_KEY: process.env.DASHSCOPE_API_KEY,
           QWEN_BASE_URL: process.env.QWEN_BASE_URL,
           QWEN_MODEL: name,
+          LF_PERSONAL_WEB_SEARCH: role === 'personal' ? process.env.LF_PERSONAL_WEB_SEARCH : '0',
         },
-        () => active() && ++calls > 0,
+        () => reserveModel(role),
         active,
         policy,
       )
@@ -52,6 +57,8 @@ const device =
 const nbaKey = process.env.LF_NBA_WEB === '1' ? process.env.BALLDONTLIE_API_KEY?.trim() : undefined
 if (process.env.LF_NBA_WEB === '1' && !nbaKey) throw Error('启用 NBA 需配置服务端密钥')
 const api = createApi(store, {
+  mcp: process.env.LF_MCP_CONFIG ? JSON.parse(readFileSync(process.env.LF_MCP_CONFIG, 'utf8')) : undefined,
+  budgetFile,
   webReset: true,
   nba: nbaKey ? nbaTransport(nbaKey) : undefined,
   focusTargets: deploymentTargets(mode, process.env.LF_FOCUS_PROFILE),

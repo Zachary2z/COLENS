@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 800" width="1000" height="800" role="img" aria-labelledby="title desc" lang="zh-CN">
   <title id="title">COLENS 产品架构</title>
-  <desc id="desc">Studio 将对话交给 Personal Agent。助手依据上下文和偏好回答、调用工具、打开应用，或委托 App Builder 根据设备能力生成应用。用户可以试用主动建议。应用配置需通过校验并按需确认。Web HUD 和 RayNeo Lite 模拟器共用 Core，手动同步版本，进度分别保存在本地。</desc>
+  <desc id="desc">Personal Agent 结合对话和偏好，选择直接回答、查询或委托 App Builder。服务端通过 API 适配器与 MCP 客户端接入外部服务，能力目录向模型提供可用操作与展示字段。Core 按已校验的应用配置运行，读取数据快照。Web HUD 与 Lite 模拟器分别保存进度。</desc>
   <defs>
     <style>
       text { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill:#e9eeeb; font-size:18px; font-weight:500 }
@@ -39,6 +39,9 @@
   <path d="M268 245h62" class="ref"/>
   <path d="M731 415h-61" class="ref"/>
   <path d="M731 585h-61" class="ref"/>
+  <text x="700" y="571" class="tag" text-anchor="middle">快照</text>
+  <path d="M843 369v-66" class="ref"/>
+  <path d="M843 539v-66" class="ref"/>
   <path d="M670 245h61" class="wire" marker-start="url(#arr)"/>
   <path d="M268 415h62" class="wire"/>
   <path d="M268 585h62" class="ref"/>
@@ -66,7 +69,7 @@
     <path d="M2 6h7m5 0h10M2 17h12m5 0h5"/><circle cx="11.5" cy="6" r="3"/><circle cx="16.5" cy="17" r="3"/>
   </g>
   <text x="790" y="239" class="heading">直接响应</text>
-  <text x="753" y="271" class="sub">问答、工具、应用复用</text>
+  <text x="753" y="271" class="sub">问答、查询与应用复用</text>
   <g class="symbol" transform="translate(57 389)">
     <path d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z M21 1v5m-2.5-2.5h5"/>
   </g>
@@ -77,7 +80,7 @@
     <rect x="1" y="15" width="9" height="9" rx="1.5"/><path d="M19.5 15v9m-4.5-4.5h9"/>
   </g>
   <text x="790" y="409" class="heading">能力目录</text>
-  <text x="753" y="441" class="sub">组件、动作与字段</text>
+  <text x="753" y="441" class="sub">组件、工具与数据字段</text>
   <g class="symbol" transform="translate(57 559) scale(.9)">
     <ellipse cx="12" cy="5" rx="10" ry="4"/><path d="M2 5v15c0 5 20 5 20 0V5M2 12c0 5 20 5 20 0"/>
   </g>
@@ -87,8 +90,8 @@
     <path d="M7 19a6 6 0 0 1-1-12 8.5 8.5 0 0 1 16.5 2A5 5 0 0 1 22 19H7Z"/>
     <path d="M7 23v3m6-3v3m6-3v3"/>
   </g>
-  <text x="790" y="579" class="heading">外部数据</text>
-  <text x="753" y="611" class="sub">天气与 NBA 赛况</text>
+  <text x="790" y="579" class="heading">外部服务接入</text>
+  <text x="753" y="611" class="sub">API 适配器 · MCP 客户端</text>
   <rect x="36" y="683" width="442" height="86" rx="12" class="box"/>
   <rect x="522" y="683" width="442" height="86" rx="12" class="box"/>
   <g transform="translate(94 704)" stroke-linecap="round" stroke-linejoin="round">

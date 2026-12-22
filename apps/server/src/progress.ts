@@ -4,9 +4,22 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { Problem } from './store.ts'
 
 type Stage =
-  'received' | 'understand' | 'tool' | 'read' | 'create' | 'modify' | 'validate' | 'reply' | 'check'
-type Update = { stage: Stage } | { summary: string }
+  | 'received'
+  | 'understand'
+  | 'search'
+  | 'tool'
+  | 'read'
+  | 'create'
+  | 'modify'
+  | 'validate'
+  | 'reply'
+  | 'check'
+type Update = { stage: Stage } | { summary: string } | { delta: string }
 const channel = new AsyncLocalStorage<(value: Update) => void>()
+export const observing = () => !!channel.getStore()
+export function replyDelta(delta: string) {
+  channel.getStore()?.({ delta })
+}
 export function progress(stage: Stage) {
   channel.getStore()?.({ stage })
 }
@@ -53,4 +66,4 @@ export function observe<T>(req: FastifyRequest, reply: FastifyReply, work: () =>
   return stream
 }
 
-export const publicDecision = new AsyncLocalStorage<boolean>()
+export const publicDecision = new AsyncLocalStorage<'chat' | 'summary' | false>()

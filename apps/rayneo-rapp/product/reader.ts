@@ -1,6 +1,6 @@
 // Use a pinned HTTPS origin from build settings, never from AppConfig.
 import { z } from 'zod'
-import { dataQueryKey, sources, isServerData, type DataQuery, type DataResult } from '@lensforge/core/runtime'
+import { dataQueryKey, dataSpec, sources, type DataQuery, type DataResult } from '@lensforge/core/runtime'
 import { boundedBody } from './publicData.ts'
 const label = z.string().min(1).max(48)
 const time = z.int().positive()
@@ -17,7 +17,7 @@ const schema = z.strictObject({
     query: z.strictObject({
       source: z.literal('bdl-nba'),
       team: z.enum(Object.keys(sources['bdl-nba'].teams)),
-      mode: z.enum(['latest', 'next']),
+      mode: z.enum(Object.keys(sources['bdl-nba'].modes)),
     }),
     fetched_ms: time,
     game: z.strictObject({
@@ -25,7 +25,7 @@ const schema = z.strictObject({
       id: z.int().positive().optional(),
       tipoff_ms: time.optional(),
     }),
-    values: z.strictObject({ score: slot, matchup: slot, tipoff: slot }),
+    values: z.strictObject(Object.fromEntries(Object.keys(sources['bdl-nba'].fields).map(k => [k, slot]))),
   }),
 })
 export type Grant = {
@@ -44,9 +44,13 @@ export function reader(
   now = Date.now,
   fallback?: DataResult['snapshot'],
 ) {
-  if (!/^https:\/\/[a-z0-9.-]+$/.test(origin) || !/^[a-f0-9]{64}$/.test(token) || !isServerData(query))
+  if (
+    !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
+    !/^[a-f0-9]{64}$/.test(token) ||
+    dataSpec(query.source)?.device !== 'snapshot'
+  )
     throw Error('grant')
-  const policy = sources[query.source].refresh
+  const policy = dataSpec(query.source)!.refresh
   let last = fallback && dataQueryKey(fallback.query) === dataQueryKey(query) ? fallback : undefined,
     pending: Promise<DataResult> | undefined
   async function load(): Promise<DataResult> {

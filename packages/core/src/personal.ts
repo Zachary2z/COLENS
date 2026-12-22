@@ -40,6 +40,12 @@ export const tempCommands = {
 }
 export const TempCommandSchema = z.union([tempCommands.timer, tempCommands.counter, tempCommands.note])
 export type TempCommand = z.infer<typeof TempCommandSchema>
+export const ToolActionInputSchema = z.strictObject({
+  id: z.uuid(),
+  revision: z.int().positive(),
+  action_id: z.string().trim().min(1).max(32),
+})
+export type ToolActionInput = z.infer<typeof ToolActionInputSchema>
 export type TempToolAction = { id: string; label: string; primary?: boolean; command: TempCommand }
 export type TempNoteItem = { id: string; text: string; created_ms: number }
 type ToolIdentity = { id: string; revision: number; updated_ms: number }

@@ -1,5 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import {
-  sources,
+  dataSpec,
+  makeQuery,
+  querySelection,
+  type DataParams,
+  type InputSpec,
   validProjection,
   dataOptions,
   type QueryMode,
@@ -13,9 +18,9 @@ export function dataSlots(c?: AppConfig) {
     .sort((a, b) => a.slot.localeCompare(b.slot))
 }
 // Only a selected field literal can be resolved. No tokenization of an instruction.
-export function fieldId(literal: string, source: keyof typeof sources) {
-  const ids = Object.entries(sources[source].fields).filter(([key, f]) =>
-    [key, f.label, ...f.aliases].includes(literal),
+export function fieldId(literal: string, source: string) {
+  const ids = Object.entries(dataSpec(source)?.fields ?? {}).filter(([key, f]) =>
+    [key, f.label, ...(f.aliases ?? [])].includes(literal),
   )
   if (ids.length === 1) return ids[0][0]
 }
@@ -46,10 +51,11 @@ export function dataIssue(
 }
 // Bind only a registered selection or a confirmed preference from the current snapshot.
 // Presentation copy alone can never supply an object.
-export type DataSource = keyof typeof sources
+export type DataSource = string
 export type DataSelection = {
   source: DataSource
   fields: string[]
+  params?: Record<string, unknown>
   subject?: string
   quote?: string
   default_ref?: number
@@ -61,7 +67,13 @@ export function dataEvidence(
 ) {
   if (!selection) return
   const { source, fields, subject, default_ref } = selection
-  if (!Object.hasOwn(sources, source) || !validProjection(source, mode, fields)) return
+  if (!dataSpec(source) || !validProjection(source, mode, fields)) return
+  if (selection.params) {
+    if (subject !== undefined || default_ref !== undefined) return
+    const q = makeQuery(source, selection.params, mode)
+    if (!q) return
+    return { ...querySelection(q), fields }
+  }
   const cited = default_ref === undefined ? undefined : defaults[default_ref]
   const id = subject && subjectAnswer(source, subject)
   if (subject && !id) return
@@ -72,18 +84,83 @@ export function dataEvidence(
 }
 
 export function subjectQuestion(id: DataSource) {
-  const s = sources[id]
-  return 'teams' in s
-    ? '想关注哪一支 NBA 球队？'
-    : '想查看哪个城市？当前支持' + Object.keys(s.cities).join('、') + '。'
+  const spec = dataSpec(id)
+  return spec?.objects
+    ? '请选择查询对象。' + spec.description
+    : '请补充查询参数 ' + Object.keys(spec?.input ?? {}).join('、')
 }
-// Exact registration only, after Personal has selected the object.
+// Merge only explicitly supplied properties. When an InputSpec map is provided,
+// invalidate any derived parameter whose declared upstream dependencies changed
+// unless the patch explicitly supplies a new value for that derived parameter.
+export function mergeParams(
+  prior: DataParams | undefined,
+  patch: DataParams = {},
+  spec?: Record<string, InputSpec>,
+  depth = 0,
+): DataParams {
+  const merged: DataParams = { ...prior, ...patch }
+  if (depth < 4) {
+    for (const [k, v] of Object.entries(patch)) {
+      const old = prior?.[k]
+      const childSpec = spec?.[k]?.type === 'object' ? spec[k].properties : undefined
+      if (
+        v &&
+        old &&
+        typeof v === 'object' &&
+        typeof old === 'object' &&
+        !Array.isArray(v) &&
+        !Array.isArray(old)
+      ) {
+        merged[k] = mergeParams(old as DataParams, v as DataParams, childSpec, depth + 1)
+      }
+    }
+  }
+  if (spec && prior) {
+    const changed = new Set<string>()
+    for (const k of Object.keys(patch)) {
+      if (!isDeepStrictEqual(prior[k], merged[k])) changed.add(k)
+    }
+    if (changed.size) {
+      let progress = true
+      while (progress) {
+        progress = false
+        for (const [k, def] of Object.entries(spec)) {
+          if (!def.derivedFrom?.length || Object.hasOwn(patch, k) || !(k in merged)) continue
+          if (def.derivedFrom.some((dep) => changed.has(dep))) {
+            delete merged[k]
+            if (!changed.has(k)) {
+              changed.add(k)
+              progress = true
+            }
+          }
+        }
+      }
+    }
+  }
+  return merged
+}
+
+export function boundQuery(source: string, identity: string, mode?: string) {
+  const key = dataSpec(source)?.subjectKey
+  if (key) return makeQuery(source, { [key]: identity }, mode)
+  try {
+    return makeQuery(source, JSON.parse(identity), mode)
+  } catch {
+    return
+  }
+}
+
+// Selection keys for composite objects are canonical, never parsed out of a conversation.
 export function subjectAnswer(id: DataSource, text: string) {
   const value = text.trim().toLowerCase()
-  const s = sources[id]
-  if ('cities' in s) return Object.keys(s.cities).find((c) => c === value)
-  const matches = Object.entries(s.teams).filter(([code, team]) =>
-    [code, team.label, team.name].some((n) => n.toLowerCase() === value),
+  const spec = dataSpec(id)
+  if (!spec) return
+  if (!spec.objects) {
+    const query = boundQuery(id, text)
+    return query && querySelection(query).subject
+  }
+  const matches = Object.entries(spec.objects).filter(([code, item]) =>
+    [code, item.label, item.name].some((n) => n?.toLowerCase() === value),
   )
   return matches.length === 1 ? matches[0][0] : undefined
 }

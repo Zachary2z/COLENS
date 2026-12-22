@@ -6,8 +6,9 @@ import { fieldLabels, type Work } from './revisions.ts'
 import { priorPair, contextManager } from './conversation.ts'
 import { z } from 'zod'
 import {
-  dataFields,
+  fieldLabel,
   dataOptions,
+  queryParams,
   dataSubject,
   type AppVersion,
   type Capability,
@@ -17,7 +18,7 @@ import {
 import type { Model } from './agent.ts'
 import { draft, environment, selection, subjectLabel } from './commission.ts'
 import { interactionFacts } from './interactions.ts'
-import { dataDelivery, deliveryMode, refreshAccess } from './capabilities.ts'
+import { dataDelivery, deliveryFacts, deliveryMode, refreshAccess } from './capabilities.ts'
 import { invoke } from './inference.ts'
 import { event, type Store } from './store.ts'
 import { replyPrompt } from './prompts.ts'
@@ -56,6 +57,16 @@ function resultFacts(
   const previewOnly = !!preview || store.simulation
   const webOnly = !!extra?.webOnly || !!(config && deliveryMode(config, available) === 'web')
   const refresh = query && refreshAccess(available, query.source, previewOnly, webOnly)
+  const resolvedMode = previewOnly
+    ? ('preview' as const)
+    : webOnly
+      ? ('web' as const)
+      : query
+        ? (dataDelivery(available, query.source) ?? 'web')
+        : config
+          ? deliveryMode(config, available)
+          : undefined
+  const appCapabilities = resolvedMode ? deliveryFacts(resolvedMode, refresh) : undefined
   const saved = t.kind === 'created' || t.kind === 'modified'
   const tool = store.turnOperation(t.id)
   const effect =
@@ -74,7 +85,7 @@ function resultFacts(
       ? 'failed'
       : preview || t.proposal || t.memory_review || active
         ? 'pending'
-        : effect !== 'none' || tool || t.kind === 'opened'
+        : effect !== 'none' || tool || extra?.lookup || t.kind === 'opened'
           ? 'completed'
           : t.kind === 'cancelled'
             ? 'cancelled'
@@ -102,7 +113,7 @@ function resultFacts(
   const before = keys(previousVersion?.config) ?? effective?.initialFields ?? []
   const current = keys(config) ?? effective?.fields ?? []
   const labels = (keys: string[]) =>
-    keys.map((k) => dataFields[k as keyof typeof dataFields]?.label).filter(Boolean)
+    keys.map((k) => fieldLabel(query?.source ?? active?.query, k)).filter(Boolean)
   const projection =
     query || active?.query
       ? {
@@ -149,13 +160,9 @@ function resultFacts(
           : review || t.memory_review
             ? ['approve', 'cancel']
             : (t.suggestions ?? []),
-      delivery: previewOnly
-        ? 'preview'
-        : webOnly
-          ? 'web'
-          : query
-            ? dataDelivery(available, query.source)
-            : 'not_requested',
+      delivery: resolvedMode ?? 'not_requested',
+      ...(appCapabilities && { delivery_capabilities: appCapabilities }),
+      lookup: extra?.lookup,
       operation: extra?.operation ?? tool?.op,
       base: extra?.base,
       app: config && {
@@ -169,9 +176,12 @@ function resultFacts(
           source: query.source,
           refresh,
           object: dataSubject(query),
-          fields: dataSlots(config).map((c) => dataFields[c.key].label),
+          params: queryParams(query),
+          mode: 'mode' in query ? query.mode : undefined,
+          fields: dataSlots(config).map((c) => fieldLabel(query.source, c.key)),
         },
         ...(refresh && { controls_scope: refresh.glasses.manual ? 'web_and_glasses' : 'web' }),
+        ...(appCapabilities && { capabilities: appCapabilities }),
         controls: interaction?.bindings.map((x) => x.label),
         interaction,
         web_only: previewOnly || webOnly,
@@ -214,8 +224,9 @@ function resultFacts(
     },
     pending: active && {
       step: active.mode ?? active.step,
+      params: active.work?.partial,
       query_options: active.query && dataOptions(active.query, active.work?.range),
-      required_fields: active.work && fieldLabels(active.work),
+      required_fields: active.work && fieldLabels(active.work, active.query),
       selection: active.query && active.step === 'subject' ? selection(active.query) : undefined,
       source: active.query,
       subject: active.query && active.subject ? subjectLabel(active.query, active.subject) : undefined,
@@ -240,7 +251,15 @@ async function matchesProjection(
   message: string,
 ) {
   if (input.result.status === 'unknown') return false
-  if (!input.projection && !input.result.app?.query && !input.pending?.source) return true
+  if (
+    !input.result.lookup &&
+    !input.projection &&
+    !input.result.app?.query &&
+    !input.pending?.source &&
+    !input.result.app?.web_only &&
+    !input.result.isolated_preview
+  )
+    return true
   progress('check')
   const out = await invoke(
     model,
@@ -251,7 +270,7 @@ async function matchesProjection(
       {
         role: 'system',
         content:
-          '对照实际投影、可选对象、设备范围和保存回执，仅核实 message 的事实。对照 refresh 的网页与眼镜范围。快照只能通过重新同步更新，不能将网页自动或按键刷新笼统表述为两端能力。不能自行变更请求或执行，不能承诺超出可选范围。可以说明已移除字段。返回 JSON {"consistent":true} 或 {"consistent":false,"difference":"与证据冲突的具体事实"}。无法确认时省略 difference。',
+          '查询只依据 result.lookup 核对值、单位、时效、状态，缺失不猜。对照实际投影、可选对象、保存回执和 result.delivery_capabilities / result.app.capabilities / refresh 核实 message 的事实。严格区分四种交付能力：1) mode="web"（deliverable_to_glasses=false）仅本机网页可用，完全不能投递或同步到眼镜，若 message 声称可在眼镜查看、同步到眼镜或「眼镜上重新同步更新」，必须判 consistent=false；2) mode="preview"（isolated_preview=true）仅隔离预览、未保存到正式库且不能同步到眼镜，不得声称已保存或可同步；3) mode="snapshot"（glasses_update="resync"）可同步到眼镜但眼镜只显示同步快照，更新须重新同步，不能声称眼镜可按键或自动刷新；4) mode="dynamic"（glasses_update="foreground_and_manual"）才可在眼镜前台检查或手动刷新，且 foreground_seconds 仅为检查间隔。不能自行变更请求或执行，不能承诺超出可选范围。可以说明已移除字段。返回 JSON {"consistent":true} 或 {"consistent":false,"difference":"与证据冲突的具体事实"}。无法确认时省略 difference。',
       },
       {
         role: 'user',

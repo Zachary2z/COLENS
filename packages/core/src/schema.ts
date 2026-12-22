@@ -1,4 +1,4 @@
-import { dataFields, type DataQuery } from './data.js'
+import { type DataParams, type InputSpec, dataSpec, dataOptions, type DataQuery } from './data.js'
 import { z } from 'zod'
 import { limits, registry } from './contracts.js'
 
@@ -68,23 +68,70 @@ const action = z.strictObject({
   steps: z.array(op).min(1).max(limits.actionSteps),
 })
 const slot = z.enum(['left', 'right', 'content', 'timer'])
-const source = registry.sources['open-meteo']
-function keys<T extends object>(obj: T) {
-  return Object.keys(obj) as [keyof T & string, ...(keyof T & string)[]]
+// A deliberately small input dialect. Only declared properties reach an adapter.
+export const sourceId = z
+  .string()
+  .regex(/^[a-z][a-z0-9_-]{0,63}$/)
+  .refine((k) => !(k in Object.prototype) && k !== 'prototype')
+export function inputSchema(fields: Record<string, InputSpec>, partial = false) {
+  function parameter(s: InputSpec): z.ZodType {
+    let rule: z.ZodType
+    if (s.type === 'string')
+      rule = z
+        .string()
+        .trim()
+        .min(1)
+        .max(s.maxLength ?? 200)
+        .refine((v) => !s.enum || s.enum.includes(v))
+    else if (s.type === 'number')
+      rule = (s.integer ? z.int() : z.number())
+        .min(s.min ?? -Number.MAX_SAFE_INTEGER)
+        .max(s.max ?? Number.MAX_SAFE_INTEGER)
+    else if (s.type === 'boolean') rule = z.boolean()
+    else rule = inputSchema(s.properties, partial)
+    return partial
+      ? rule.optional()
+      : s.default !== undefined
+        ? rule.prefault(s.default)
+        : s.optional
+          ? rule.optional()
+          : rule
+  }
+  return z.strictObject(Object.fromEntries(Object.entries(fields).map(([k, s]) => [k, parameter(s)])))
 }
-export const DataQuerySchema: z.ZodType<DataQuery> = z.discriminatedUnion('source', [
-  z.strictObject({
-    source: z.literal('bdl-nba'),
-    team: z.enum(keys(registry.sources['bdl-nba'].teams)),
-    mode: z.enum(keys(registry.sources['bdl-nba'].modes)),
-  }),
-  z.strictObject({
-    source: z.literal('open-meteo'),
-    city: z.enum(keys(source.cities)),
-  }),
-])
+export const queryArguments = z.record(sourceId, z.unknown()).refine((v) => JSON.stringify(v).length <= 2048)
+export function makeQuery(source: string, args: DataParams, mode?: string): DataQuery | undefined {
+  const def = dataSpec(source),
+    options = dataOptions(source, mode)
+  if (!def || !options || !queryArguments.safeParse(args).success) return
+  const parsed = inputSchema(def.input).safeParse(args)
+  if (!parsed.success || !queryArguments.safeParse(parsed.data).success) return
+  return {
+    source,
+    ...(def.subjectKey ? parsed.data : { params: parsed.data }),
+    ...(options.mode && { mode: options.mode }),
+  } as DataQuery
+}
+export const DataQuerySchema: z.ZodType<DataQuery> = z
+  .strictObject({
+    source: sourceId,
+    mode: sourceId.optional(),
+    params: queryArguments.optional(),
+  })
+  .catchall(z.unknown())
+  .transform((value, ctx) => {
+    const { source, mode, params, ...flat } = value
+    const def = dataSpec(source)
+    const part = def?.subjectKey ? !params && flat : !Object.keys(flat).length && params
+    const q = part && makeQuery(source, part, mode)
+    if (!q || (def?.subjectKey && def.modes && !mode)) {
+      ctx.addIssue({ code: 'custom', message: 'Unregistered or invalid data query' })
+      return z.NEVER
+    }
+    return q
+  })
 const component = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('Data'), slot, field: z.enum(keys(dataFields)) }),
+  z.strictObject({ type: z.literal('Data'), slot, field: sourceId }),
   z.strictObject({ type: z.enum(['Text', 'List']), slot, key: id }),
   z.strictObject({
     type: z.literal('Metric'),

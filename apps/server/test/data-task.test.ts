@@ -30,10 +30,18 @@ const supply = (subject, scope) => ({
   relation: 'supply',
   subject,
 })
+const clickOpt = async (s, r, label?: string) => {
+  const opt = label ? r.option_items?.find((o) => o.label === label) : r.option_items?.[0]
+  if (opt) {
+    const { label: _l, ...selection } = opt
+    return s.send('chat', { intent: 'auto', text: opt.label, selection })
+  }
+  return s.chat(label ?? r.suggestions[0])
+}
 const approve = async (s, r) => {
   assert.equal(r.kind, 'clarify')
   assert.deepEqual(s.store.list(), [])
-  return s.chat(r.suggestions[0])
+  return clickOpt(s, r)
 }
 const answer = (message) => ({ kind: 'answer', message })
 const nba = { source: 'bdl-nba', team: 'PHI', mode: 'latest' }
@@ -274,7 +282,7 @@ test('pending object is not lifetime consent; ignore stale, cancelled, unrelated
     const s = setup(t, [build, ...(mode === '换话题' ? [answer('你好')] : []), { kind: 'resume_builder' }])
     const ask = await s.chat(request)
     assert.equal(ask.kind, 'clarify')
-    if (mode === '取消') assert.equal((await s.chat('取消')).kind, 'cancelled')
+    if (mode === '取消') assert.equal((await clickOpt(s, ask, '取消')).kind, 'cancelled')
     if (mode === '过期') {
       ask.trace.started_ms -= 901000
       s.store.db.prepare('UPDATE turns SET data=? WHERE id=?').run(JSON.stringify(ask), ask.id)
@@ -402,7 +410,7 @@ test('false success for complete commission still needs verified Builder result'
   const initial = await s.chat('我想要个NBA数据查看应用，然后我想看76人的比赛')
   assert.deepEqual(s.store.list(), [])
   assert.equal(initial.kind, 'unsupported')
-  const r = await s.chat(initial.suggestions[0])
+  const r = await clickOpt(s, initial)
   assert.equal(r.kind, 'created')
   assert.ok(initial.trace.events.some((e) => e.detail === 'unverified_result'))
   assert.equal(s.store.entries(r.version.app_id).length, 1)
@@ -426,14 +434,14 @@ test('check destination before building and bind Web consent to the exact combin
   const repeated = await s.chat('确认')
   assert.deepEqual(repeated.pending_task, w.pending_task)
   assert.equal(s.store.meta('pending_build').expires, previous.expires)
-  const done = await s.chat(w.suggestions[0])
+  const done = await clickOpt(s, repeated)
   assert.equal(done.kind, 'created')
   assert.deepEqual(done.version.config.data, nba)
   assert.equal(s.calls.at(-1).body.request, w.pending_task.request)
   assert(!(await s.send('chat')).some((turn) => turn.pending_task))
   assert.equal(s.store.receipt(w.id).pending_task.request, w.pending_task.request)
   assert.match(s.calls.at(-1).body.delivery, /网页/)
-  await s.chat(w.suggestions[0])
+  await clickOpt(s, w)
   assert.equal(s.store.entries(done.version.app_id).length, 1)
   assert.equal(s.calls.filter((c) => c.role === 'builder').length, 1)
 })
@@ -475,14 +483,14 @@ test('validation exhaustion preserves full task and original expiry; explicit re
   assert.equal(s.store.meta('pending_build').expires, a.trace.started_ms + 900000)
   const old = s.calls.at(-1).body
   Object.assign(wrong, draft(nba, ['score']))
-  const ok = await s.chat(b.suggestions[0])
+  const ok = await clickOpt(s, b)
   assert.equal(ok.kind, 'created', JSON.stringify(ok))
   assert.deepEqual(s.calls.at(-1).body.data_request, old.data_request)
   assert.equal(s.calls.at(-1).body.request, old.request)
   assert(old.request.includes('只显示比分') && old.request.includes('76人'))
   assert.equal(ok.version.config.components.item0.field, 'score')
   assert.equal(s.store.entries(ok.version.app_id).length, 1)
-  await s.chat('按原要求重试')
+  await clickOpt(s, b)
   assert.equal(s.calls.filter((c) => c.role === 'builder').length, 3)
   assert.equal(s.store.list().length, 1)
 })
@@ -573,7 +581,7 @@ test('public sources still require a delivery path, and subject completion does 
     ['personal', 'personal'],
   )
   assert.equal(s.store.meta('pending_build').expires, ask.trace.started_ms + 900000)
-  const done = await s.chat(w.suggestions[0])
+  const done = await clickOpt(s, w)
   assert.deepEqual(
     s.calls.map((c) => c.role),
     ['personal', 'personal', 'builder'],
@@ -821,7 +829,7 @@ test('a corrected selection displaces the old candidate and does not approve it'
   assert.equal(s.store.meta('pending_build').expires, expires)
   assert.deepEqual(s.store.list(), [])
   assert.equal((await s.send('chat')).find((x) => x.id === before.id).pending_task, undefined)
-  const r = await s.chat(next.suggestions[0])
+  const r = await clickOpt(s, next)
   assert.equal(r.kind, 'created', r.message)
   assert.equal(s.calls.at(-1).body.data_request.subject, 'PHI')
   assert.deepEqual(r.version.config.data, nba)
@@ -1422,7 +1430,7 @@ test('a redundant source on paused creation can only restore a proposal, never c
     assert(!s.calls.some((c) => c.role === 'builder'))
     assert.equal(Boolean(turn.suggestions?.length), target === city.source)
     if (target === city.source) {
-      const v = await s.chat(turn.suggestions[0])
+      const v = await clickOpt(s, turn)
       assert.deepEqual(v.version.config.data, city)
       assert.equal(s.store.list().length, 1)
     }
@@ -1543,7 +1551,7 @@ test('stale, unregistered or simultaneous accept cannot revise; wrong but legal 
   ]) {
     const s = setup(t, [wind, action], draft(city, ['wind_speed_10m']))
     await s.chat('帮我做个看风速的天气小组件')
-    await s.chat('先别，换成湿度')
+    const rej = await s.chat('先别，换成湿度')
     assert.equal(s.store.list().length, 0)
     const w = s.store.meta('pending_build').work
     const v = action.changes[0].value
@@ -1555,7 +1563,7 @@ test('stale, unregistered or simultaneous accept cannot revise; wrong but legal 
       )
     } else assert.equal(w.revision, 1)
     assert.equal(s.calls.filter((c) => c.role === 'builder').length, 0)
-    await s.chat('取消')
+    await clickOpt(s, rej, '取消')
     assert(!s.store.meta('pending_build'))
   }
 })

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { inputProjection, dataFace } from '@lensforge/core'
+import { inputProjection, dataFace, dataSpec } from '@lensforge/core'
 import { isServerData } from '@lensforge/core/runtime'
 import type { AppSummary, HudView, Input, SlotValue, Snapshot, SyncStatus } from '@lensforge/core'
 import { DeskScene } from './DeskScene'
@@ -811,7 +811,9 @@ export function WebHud({
                         {String(pagedSlot.position).padStart(2, '0')} / {String(pagedSlot.total).padStart(2, '0')}
                       </span>
                     ) : face ? (
-                      <span className="sub hud-context">{face.context}</span>
+                      <span className="sub hud-context" title={view.data?.notice?.detail}>
+                        {face.context}
+                      </span>
                     ) : isIsolated ? <span className="sub">试用预览</span> : null}
                   </div>
 
@@ -931,21 +933,24 @@ export function WebHud({
 
         {view?.data ? (() => {
           const dataSubjectText = view.data.subject ?? ''
-          const providerLink = isSimulatedData
-            ? null
-            : view.data.source === 'Open-Meteo'
-              ? { url: 'https://open-meteo.com/', license: ' (CC BY 4.0)' }
-              : view.data.source === 'BALLDONTLIE'
-                ? { url: 'https://nba.balldontlie.io/', license: '' }
-                : null
+          const dataNoticeText = view.data.notice?.detail ?? view.data.notice?.label ?? ''
+          const leftAttrib = [dataSubjectText, dataNoticeText].filter(Boolean).join(' · ')
+          const providerLink = !isSimulatedData && view.data.source_id ? dataSpec(view.data.source_id)?.attribution : undefined
+          const sourceAvailable = isSimulatedData || !view.data.source_id || !!dataSpec(view.data.source_id)
           return (
-            <div className="hud-data-attrib" data-data-status={view.data.status}>
+            <div
+              className="hud-data-attrib"
+              data-data-status={view.data.status}
+              {...(view.data.notice ? { 'data-data-notice': view.data.notice.code } : {})}
+            >
               <span>
-                {dataSubjectText}
+                {leftAttrib}
               </span>
               <span>
                 {isSimulatedData ? (
                   '虚构样本 · 非真实数据（仅用于模拟回放验证）'
+                ) : !sourceAvailable ? (
+                  `数据来源 ${view.data.source} · 来源暂未启用或已停用`
                 ) : (
                   <>
                     数据来源{' '}
@@ -960,9 +965,7 @@ export function WebHud({
                       view.data.source
                     )}{' '}
                     ·{' '}
-                    {view.data.source === 'Open-Meteo'
-                      ? '天气估算与预报 · 北京时间'
-                      : '北京时间 · 赛况可能延迟'}
+                    {providerLink?.note ?? '北京时间'}
                   </>
                 )}
               </span>

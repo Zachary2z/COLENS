@@ -93,7 +93,7 @@ export type DiscoveryState = {
   candidates?: DiscoveryCandidate[]
   recent?: (ObservedAction & {
     at_ms: number
-    source: 'studio.chat' | 'studio.command' | 'simulation.import'
+    source: 'studio.chat' | 'studio.command' | 'studio.tool' | 'simulation.import'
   })[]
   cooldowns?: { action: 'reject' | 'defer' | 'accept'; until_ms: number; sequence?: string; scope?: string }[]
   last_decision?: DiscoveryDecision

@@ -193,3 +193,77 @@ it('keeps a forecast window with its value and renders simultaneous fetch/model 
   expect(same.context).toBe('')
   expect(same.caption).toContain('估算与更新 08:00')
 })
+
+import { installDataDisplay, dataSpec } from '../src/index.js'
+it('degrades cold-start disabled sources without exposing internal source or field identifiers', () => {
+  const coldId = 'mcp_cold_0123456789abcdef01234567'
+  const unknownId = 'mcp_missing_fedcba9876543210fedcba98'
+  const baseView = createRuntime(v, () => 0).dispatch().view
+  const makeColdConfig = (source: string) =>
+    ({
+      ...v.config,
+      name: '随身读数',
+      data: { source, params: { band: 'a' } },
+      components: { a: { type: 'Data', field: 'score', slot: 'content' } },
+    }) as unknown as typeof v.config
+  // Without any display metadata, neutral Chinese labels replace internal IDs.
+  const neutral = projectData({ ...baseView, slots: {} }, makeColdConfig(unknownId), undefined, 1000)
+  expect(neutral.slots.content?.type).toBe('Data')
+  if (neutral.slots.content?.type === 'Data') expect(neutral.slots.content.label).toBe('数据项')
+  expect(neutral.data?.source).toBe('外部数据服务')
+  expect(neutral.data?.status).toBe('unavailable')
+  const neutralFace = dataFace(neutral, 'dynamic', 'none')!
+  expect(neutralFace.caption).not.toContain(unknownId)
+  expect(neutralFace.readings[0].label).not.toContain('score')
+
+  // Safe display-only metadata improves labels without registering a DataSpec or granting access.
+  installDataDisplay(coldId, { name: '声学探头', fields: { score: '声压' } })
+  expect(dataSpec(coldId)).toBeUndefined()
+  const labeled = projectData({ ...baseView, slots: {} }, makeColdConfig(coldId), undefined, 1000)
+  if (labeled.slots.content?.type === 'Data') expect(labeled.slots.content.label).toBe('声压')
+  expect(labeled.data?.source).toBe('声学探头')
+  expect(labeled.data?.status).toBe('unavailable')
+  const labeledFace = dataFace(labeled, 'dynamic', 'none')!
+  expect(labeledFace.caption).toContain('声学探头')
+  expect(labeledFace.caption).not.toContain(coldId)
+})
+
+it('decoupled DataSnapshot notice surfaces in HUD status slot without altering displayed metrics and clears on recovery', () => {
+  const baseView = createRuntime(v, () => 0).dispatch().view
+  const now = 1_700_000_000_000
+  const fallbackSnap = {
+    query: v.config.data!,
+    fetched_ms: now,
+    notice: {
+      code: 'strategy_fallback',
+      label: '策略改为速度最快',
+      detail: '原策略「避免拥堵」暂不可用，当前采用「速度最快」',
+    },
+    values: { temperature_2m: { value: 24.5, time_ms: now } },
+  }
+  const withNotice = projectData(baseView, v.config, { status: 'fresh', snapshot: fallbackSnap }, now)
+  expect(withNotice.data?.notice?.code).toBe('strategy_fallback')
+  const faceWithNotice = dataFace(withNotice, 'dynamic', 'none')!
+  expect(faceWithNotice.readings.length).toBe(1)
+  expect(faceWithNotice.context).toContain('策略改为速度最快')
+
+  // Stale reading preserves notice alongside stale marker; unavailable omits stale notice.
+  const staleWithNotice = projectData(baseView, v.config, { status: 'stale', snapshot: fallbackSnap }, now)
+  const staleFace = dataFace(staleWithNotice, 'dynamic', 'none')!
+  expect(staleFace.context).toContain('旧数据')
+  expect(staleFace.context).toContain('策略改为速度最快')
+
+  const unavailable = projectData(baseView, v.config, { status: 'unavailable' }, now)
+  expect(unavailable.data?.notice).toBeUndefined()
+  expect(dataFace(unavailable, 'dynamic', 'none')!.context).toBe('暂不可用')
+
+  // Recovery without notice clears the fallback hint cleanly.
+  const recovered = projectData(
+    baseView,
+    v.config,
+    { status: 'fresh', snapshot: { query: v.config.data!, fetched_ms: now + 6000, values: { temperature_2m: { value: 24.8, time_ms: now + 6000 } } } },
+    now + 6000,
+  )
+  expect(recovered.data?.notice).toBeUndefined()
+  expect(dataFace(recovered, 'dynamic', 'none')!.context).not.toContain('策略改为速度最快')
+})

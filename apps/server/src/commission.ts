@@ -1,7 +1,16 @@
 import { delta, type Work } from './revisions.ts'
-import { sources, dataCapacity, type QueryMode, type Capability, type ChatTurn } from '@lensforge/core'
+import {
+  queryArguments,
+  sourceId,
+  dataSpec,
+  dataCapacity,
+  type QueryMode,
+  type Capability,
+  type ChatTurn,
+} from '@lensforge/core'
 import { z } from 'zod'
-import { dataCatalog, refreshAccess, dataDelivery, sourceEnabled } from './capabilities.ts'
+import { directory, toolCatalog } from './directory.ts'
+import { sourceIds, dataCatalog, refreshAccess, dataDelivery, deliveryFacts } from './capabilities.ts'
 import { subjectAnswer, type DataSource } from './dataGuard.ts'
 import type { BuildTask } from './personal.ts'
 import type { Store } from './store.ts'
@@ -29,7 +38,7 @@ export const scopeFields = {
     .optional(),
   scope: z.enum(['save', 'preview', 'once', 'unspecified']).optional(),
   evidence: z.string().optional(),
-  source: z.enum(Object.keys(sources) as [DataSource, ...DataSource[]]).optional(),
+  source: sourceId.optional(),
 }
 export const citation = z.strictObject({
   ref: z.string().min(1).max(16),
@@ -37,13 +46,9 @@ export const citation = z.strictObject({
   quote: z.string().trim().min(1).max(1200),
 })
 export const materials = z.array(citation).min(1).max(32).optional()
-export const queryMode = z.enum(
-  Object.values(sources).flatMap((s) => ('modes' in s ? Object.keys(s.modes) : [])) as [
-    QueryMode,
-    ...QueryMode[],
-  ],
-)
+export const queryMode = sourceId
 export const projectionFields = {
+  params: queryArguments.optional(),
   range: queryMode.optional(),
   fields: z
     .array(
@@ -56,9 +61,17 @@ export const projectionFields = {
     .max(dataCapacity)
     .optional(),
 }
+export type PendingChoiceOption = {
+  ref: string
+  label: string
+  patch: Record<string, unknown>
+  slot?: string
+}
 export const resumeDecision = z.strictObject({
   ...projectionFields,
   kind: z.literal('resume_builder'),
+  query_ref: z.uuid().optional(),
+  choice_ref: z.string().min(1).max(16).optional(),
   // An explicit fidelity flag on supplied items gives no permission to proceed.
   material: z.literal('verbatim').optional(),
   materials,
@@ -91,6 +104,14 @@ export function unresolved(state: PendingBuild): IssueRef[] {
 }
 export type PendingBuild = {
   id: string
+  /** Stable task identity across turns/revisions of the same task. */
+  taskId?: string
+  /** Server-issued identity for the currently offered executable action/step. */
+  grantId?: string
+  /** Explicit execution permission state, decoupled from conversation history ordering. */
+  grantStatus?: 'active' | 'revoked' | 'consumed'
+  /** Turn IDs that displayed the current grant/candidate set (for seen_turn_id verification). */
+  displayTurnIds?: string[]
   suspended?: PendingBuild
   conflict?: IssueRef
   unresolved?: IssueRef[]
@@ -101,6 +122,10 @@ export type PendingBuild = {
   work?: Work
   step?: 'proposal' | 'fields' | 'subject' | 'web' | 'retry' | 'approval' | 'material'
   subject?: string
+  choices?: PendingChoiceOption[]
+  choiceRef?: string
+  choiceSlot?: string
+  choiceExpires?: number
   web?: boolean
   // Snapshot of the actual offer, distinct from the initial user preference.
   offered?: {
@@ -113,6 +138,71 @@ export type PendingBuild = {
   origin?: string
   reviewRequired?: boolean
   defaultId?: string
+  /** True only when explicitly paused, switched away, or superseded by another task (NOT on casual aside). */
+  paused?: boolean
+}
+const CONSUMED_ACTIONS_KEY = 'consumed_actions'
+const MAX_CONSUMED_ACTIONS = 128
+
+export function isActionConsumed(store: Store, actionId?: string): boolean {
+  if (!actionId) return false
+  const list = store.meta<string[]>(CONSUMED_ACTIONS_KEY)
+  return Array.isArray(list) && list.includes(actionId)
+}
+export function consumeAction(store: Store, actionId: string): boolean {
+  const list = store.meta<string[]>(CONSUMED_ACTIONS_KEY) ?? []
+  if (list.includes(actionId)) return false
+  const next = list.length >= MAX_CONSUMED_ACTIONS ? [...list.slice(-(MAX_CONSUMED_ACTIONS - 1)), actionId] : [...list, actionId]
+  store.putMeta(CONSUMED_ACTIONS_KEY, next)
+  return true
+}
+/** Revoke current step execution grant (e.g. on casual aside) while keeping task material/candidates continuable. */
+export function revokeDraftGrant(store: Store) {
+  const state = store.meta<PendingBuild>('pending_build')
+  if (!state) return
+  if (state.grantStatus === 'revoked' && !state.offered && state.reviewRequired) return
+  store.putMeta('pending_build', {
+    ...state,
+    grantStatus: 'revoked',
+    offered: undefined,
+    web: undefined,
+    reviewRequired: true,
+  })
+}
+/** Explicitly pause/retire the current draft (e.g. switch/pause/new task/open/tool). */
+export function pauseDraft(store: Store) {
+  const state = store.meta<PendingBuild>('pending_build')
+  if (!state) return
+  if (state.paused && state.grantStatus === 'revoked' && !state.offered) return
+  store.putMeta('pending_build', {
+    ...state,
+    paused: true,
+    grantStatus: 'revoked',
+    offered: undefined,
+    web: undefined,
+    reviewRequired: true,
+  })
+}
+export function markDraftGrantConsumed(store: Store, grantId?: string) {
+  const state = store.meta<PendingBuild>('pending_build')
+  if (!state) return
+  if (grantId && state.grantId && state.grantId !== grantId) return
+  store.putMeta('pending_build', {
+    ...state,
+    grantStatus: 'consumed',
+    offered: undefined,
+  })
+}
+/** Record that a rejection/re-display turn showed the same active grant/choices WITHOUT altering grantStatus, paused, id, or expires. */
+export function noteDraftDisplayTurn(store: Store, turnId: string) {
+  const state = store.meta<PendingBuild>('pending_build')
+  if (!state) return
+  const existing = state.displayTurnIds ?? [state.id]
+  if (existing.includes(turnId)) return
+  store.putMeta('pending_build', {
+    ...state,
+    displayTurnIds: [...existing.slice(-15), turnId],
+  })
 }
 export function handoffState(store: Store, turn: ChatTurn) {
   const saved = store.meta<PendingBuild>('pending_build')
@@ -128,49 +218,73 @@ export function draft(store: Store) {
   const target = turn.pending_task.target
   if (target && !store.list().some((x) => x.app_id === target.app_id && x.revision === target.revision))
     return
+  const withinDeadline = Date.now() < expires
+  const continuable = withinDeadline && !state.paused && state.grantStatus !== 'consumed'
+  const grantActive =
+    state.grantStatus !== undefined
+      ? state.grantStatus === 'active' && !isActionConsumed(store, state.grantId)
+      : store.currentTask(turn)
+  const active = continuable && grantActive
   return {
     turn,
     state,
+    taskId: state.taskId ?? state.id,
     expires,
-    active: Date.now() < expires && store.currentTask(turn),
+    active,
+    continuable,
   }
 }
 // A Data binding is singular. The list is a domain of choices, never a selection.
 export function selection(source: DataSource) {
-  const s = sources[source]
-  return {
-    required: 1,
-    ids:
-      'teams' in s
-        ? Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, { label: t.label, name: t.name }]))
-        : Object.fromEntries(Object.keys(s.cities).map((id) => [id, { label: id }])),
-    values: 'teams' in s ? Object.values(s.teams).map((x) => x.label) : Object.keys(s.cities),
-  }
+  const spec = dataSpec(source)
+  if (!spec?.objects) return undefined
+  return { required: 1, ids: spec.objects, values: Object.values(spec.objects).map((x) => x.label) }
 }
-export function environment(available: readonly Capability[], store: Store) {
+export function capabilityCatalog(available: readonly Capability[], simulation: boolean) {
+  const ids = sourceIds(available)
+  const { local, lookup } = toolCatalog(available, ids)
   return {
-    space: store.simulation ? 'simulation' : 'library',
-    chat_delivery: false,
-    direct_lookup: false,
-    sync: !store.simulation && !!('publicDataPush' in available && available.publicDataPush),
+    local,
+    lookup,
     sources: Object.fromEntries(
-      (Object.keys(sources) as DataSource[])
-        .filter((k) => sourceEnabled(available, k))
-        .map((k) => [
+      ids.map((k) => {
+        const mode = simulation ? 'preview' : (dataDelivery(available, k) ?? 'web')
+        const refresh = refreshAccess(available, k, simulation)
+        return [
           k,
           {
-            delivery: store.simulation ? 'preview' : dataDelivery(available, k),
-            refresh: refreshAccess(available, k, store.simulation),
+            origin: directory(available)?.access(k)?.origin ?? 'api',
+            bind: true,
+            lookup: !!directory(available)?.access(k)?.lookup,
+            execution: 'data.refresh',
+            effect: 'read_only',
+            delivery: mode,
+            capabilities: deliveryFacts(mode, refresh),
+            refresh,
             selection: selection(k),
             ...dataCatalog(k),
           },
-        ]),
+        ]
+      }),
     ),
   }
 }
+export function environment(
+  available: readonly Capability[],
+  store: Store,
+  catalog = capabilityCatalog(available, store.simulation),
+) {
+  return {
+    space: store.simulation ? 'simulation' : 'library',
+    chat_delivery: false,
+    direct_lookup: Object.keys(catalog.lookup).length > 0,
+    lookups: catalog.lookup,
+    sync: !store.simulation && !!('publicDataPush' in available && available.publicDataPush),
+    sources: catalog.sources,
+  }
+}
 export function subjectLabel(source: DataSource, id: string) {
-  const s = sources[source]
-  return 'teams' in s ? (s.teams[id as keyof typeof s.teams]?.label ?? id) : id
+  return dataSpec(source)?.objects?.[id]?.label ?? id
 }
 export function defaultObject(store: Store, source: DataSource, choice?: BuildTask['preference']) {
   if (!choice) return
@@ -180,9 +294,14 @@ export function defaultObject(store: Store, source: DataSource, choice?: BuildTa
 export function describeDraft(store: Store, ref: (id?: string) => string | undefined) {
   const d = draft(store)
   if (!d) return
-  const { state, turn, active } = d
+  const { state, turn, active, continuable } = d
   const q = state.query
   const paused = state.suspended
+  const choicesActive =
+    continuable &&
+    state.step === 'subject' &&
+    !!state.choices?.length &&
+    (state.choiceExpires === undefined || store.clock() < state.choiceExpires)
   return {
     previous: paused
       ? {
@@ -194,6 +313,8 @@ export function describeDraft(store: Store, ref: (id?: string) => string | undef
         }
       : undefined,
     status: active ? 'active' : 'paused',
+    continuable,
+    ref: choicesActive ? (state.choiceRef ?? turn.id) : active ? turn.id : undefined,
     operation: turn.pending_task!.intent,
     target: ref(turn.pending_task!.target?.app_id),
     target_revision: turn.pending_task!.target?.revision,
@@ -203,8 +324,13 @@ export function describeDraft(store: Store, ref: (id?: string) => string | undef
     question: turn.message,
     step: state.step ?? 'material',
     choices: active ? turn.suggestions : undefined,
+    candidates: choicesActive
+      ? state.choices!.map(({ ref, label }) => ({ ref, label }))
+      : undefined,
+    choice_slot: choicesActive ? state.choiceSlot : undefined,
     source: q,
     subject: state.subject,
+    params: state.work?.partial,
     revision: state.work?.revision ?? 1,
     fields: state.work?.fields,
     range: state.work?.range,

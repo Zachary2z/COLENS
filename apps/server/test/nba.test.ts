@@ -555,3 +555,16 @@ test('registered defaults bind suggestion to a preference revision; changing it 
   await post('proactive/feedback', { action: 'try', id: card.id, revision: card.revision }, 409)
   assert.equal(store.list().length, 0)
 })
+
+test('supplier partial game updates preserve matchup without fabricating scores',async()=>{
+ const load=nbaTransport('fixture',async()=>new Response(page({...g,home_team_score:null})),()=>at)
+ const result=await gamesClient(load,()=>at)(q)
+ assert.equal(result.status,'fresh')
+ assert.equal(result.snapshot.values.matchup.value,'CHA@CLE')
+ assert.equal(result.snapshot.values.score,undefined)
+ for(const field of ['score','matchup']){
+   const v=prepareVersion(version(fixture(q,field))).value
+   const view=createRuntime(v,()=>at).dispatch().view
+   assert.equal(projectData(view,v.config,result,at).data.status,field==='score'?'unavailable':'fresh')
+ }
+})

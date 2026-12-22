@@ -1,5 +1,6 @@
+import { installDataDisplay, installDataSpec } from '@lensforge/core/runtime'
 import { readProgress, type Progress } from './progress'
-import type { AppVersion, ApiError, Health, ProactiveApi } from '@lensforge/core'
+import type { AppVersion, ApiError, Health, ProactiveApi, TempToolView, ToolActionInput } from '@lensforge/core'
 import type { DataQuery, DataResult } from '@lensforge/core/runtime'
 
 export type ReplayAction = 'start' | 'pause' | 'reset'
@@ -14,7 +15,13 @@ export type StudioApiClient = ProactiveApi & {
     input: Parameters<ProactiveApi['feedback']>[0],
     update: (p: Progress) => void,
   ) => ReturnType<ProactiveApi['feedback']>
-  fetchData: (query: DataQuery, refresh?: boolean, signal?: AbortSignal, expectedReplay?: boolean) => Promise<DataResult>
+  toolAction: (input: ToolActionInput) => Promise<TempToolView>
+  fetchData: (
+    query: DataQuery,
+    refresh?: boolean,
+    signal?: AbortSignal,
+    expectedReplay?: boolean,
+  ) => Promise<DataResult>
   loadReplay: (app: AppVersion) => Promise<ReplayState>
   exitReplay: () => Promise<void>
   replay?: (action: ReplayAction) => Promise<ReplayState>
@@ -74,7 +81,12 @@ export function createApiClient(simulation = false): StudioApiClient {
   }
 
   return {
-    health: () => request('health'),
+    health: async () => {
+      const health = await request<Health>('health')
+      for (const [id, spec] of Object.entries(health.data_contracts ?? {})) installDataSpec(id, spec)
+      for (const [id, meta] of Object.entries(health.data_display ?? {})) installDataDisplay(id, meta)
+      return health
+    },
     listApps: () => request('apps'),
     readApp: (id) => request('apps/' + encodeURIComponent(id)),
     versions: (id) => request('apps/' + encodeURIComponent(id) + '/versions'),
@@ -86,6 +98,7 @@ export function createApiClient(simulation = false): StudioApiClient {
     history: () => request('chat'),
     traces: () => request('traces'),
     listTools: () => request('tools'),
+    toolAction: (input) => request('tools/action', input),
     discovery: () => request('discovery'),
     check: (input) => request('proactive/check', input),
     feedback: (input) => request('proactive/feedback', input),

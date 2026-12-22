@@ -1,16 +1,18 @@
 import type { PendingBuild } from './commission.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import type {
-  AppSummary,
-  AppVersion,
-  ChatTurn,
-  ExecutionTrace,
-  Review,
-  SyncStatus,
-  Version,
-  VersionEntry,
-  TempToolState,
+import {
+  dataSpec,
+  type AppSummary,
+  type AppVersion,
+  type ChatTurn,
+  type DataDisplay,
+  type ExecutionTrace,
+  type Review,
+  type SyncStatus,
+  type Version,
+  type VersionEntry,
+  type TempToolState,
 } from '@lensforge/core'
 
 export class Problem extends Error {
@@ -140,7 +142,50 @@ export class Store {
       trace_id: t.id,
     }
     this.db.prepare('INSERT INTO versions VALUES(?,?,?)').run(app_id, revision, JSON.stringify(entry))
+    const source = version.config.data?.source
+    const spec = source ? dataSpec(source) : undefined
+    if (source && spec) {
+      const fields = Object.fromEntries(Object.entries(spec.fields).map(([k, f]) => [k, f.label]))
+      this.putMeta('data_display:' + source, { name: spec.name, fields } satisfies DataDisplay)
+    }
     event(t, 'save', app_id + ' v' + revision)
+  }
+  savedDataApps(): { source: string; fields: string[] }[] {
+    const out: { source: string; fields: string[] }[] = []
+    for (const item of this.list()) {
+      const cfg = this.read(item.app_id).config
+      if (!cfg.data) continue
+      const fields = Object.values(cfg.components).flatMap((c) => (c.type === 'Data' ? [c.field] : []))
+      out.push({ source: cfg.data.source, fields })
+    }
+    return out
+  }
+  dataSources(): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT DISTINCT json_extract(data,'$.version.config.data.source') AS source FROM versions WHERE json_extract(data,'$.version.config.data.source') IS NOT NULL",
+      )
+      .all() as { source: string }[]
+    return rows.map((r) => String(r.source)).filter(Boolean)
+  }
+  dataDisplay(): Record<string, DataDisplay> {
+    const rows = this.db
+      .prepare("SELECT key, data FROM discovery WHERE key LIKE 'data_display:%'")
+      .all() as { key: string; data: string }[]
+    const out: Record<string, DataDisplay> = {}
+    for (const r of rows) {
+      const id = String(r.key).slice('data_display:'.length)
+      if (!id) continue
+      try {
+        const parsed = JSON.parse(String(r.data)) as DataDisplay
+        if (parsed && typeof parsed.name === 'string' && parsed.fields && typeof parsed.fields === 'object') {
+          out[id] = parsed
+        }
+      } catch {
+        // Ignore malformed legacy metadata rows.
+      }
+    }
+    return out
   }
   log(t: ExecutionTrace) {
     t.repairs = t.events.filter((e) => e.step === 'repair').length
@@ -154,9 +199,17 @@ export class Store {
   stage(state: PendingBuild, parent?: string) {
     const old = this.meta<PendingBuild>('pending_build')
     if (old && old.id !== parent && old.id !== state.id) {
-      const { suspended, offered, web, mode, ...material } = old
-      state.suspended = { ...material, reviewRequired: true }
+      const { suspended, offered, web, mode, grantId, grantStatus, displayTurnIds, ...material } = old
+      state.suspended = {
+        ...material,
+        paused: true,
+        grantStatus: 'revoked',
+        reviewRequired: true,
+      }
     } else if (old?.id === parent && old?.suspended) state.suspended = old.suspended
+    if (!state.taskId) {
+      state.taskId = old && old.id === parent ? (old.taskId ?? old.id) : state.id
+    }
     this.putMeta('pending_build', state)
   }
   record(turn: ChatTurn, keepUnrelated = false) {
@@ -218,14 +271,21 @@ export class Store {
     return row ? JSON.parse(String(row.data)) : undefined
   }
   currentTask(turn: ChatTurn) {
-    if (!turn.pending_task || !this.currentTurn(turn)) return false
+    if (!turn.pending_task) return false
     const target = turn.pending_task.target
     if (target && !this.list().some((a) => a.app_id === target.app_id && a.revision === target.revision))
       return false
-    for (const key of ['pending_build', 'lifecycle_choice']) {
-      const state = this.meta<{ id: string; expires?: number }>(key)
-      if (state?.id === turn.id && state.expires !== undefined && Date.now() >= state.expires) return false
+    const state = this.meta<PendingBuild>('pending_build')
+    if (state?.id === turn.id) {
+      const expires = Math.min(state.expires ?? Infinity, turn.trace.started_ms + 900000)
+      if (Date.now() < turn.trace.started_ms || Date.now() >= expires) return false
+      if (state.paused) return false
+      if (state.grantStatus !== undefined) return state.grantStatus === 'active'
+      return this.currentTurn(turn)
     }
+    if (!this.currentTurn(turn)) return false
+    const legacy = this.meta<{ id: string; expires?: number }>('lifecycle_choice')
+    if (legacy?.id === turn.id && legacy.expires !== undefined && Date.now() >= legacy.expires) return false
     return true
   }
   focus(key: 'version' | 'tools') {
@@ -271,7 +331,11 @@ export class Store {
     return state.mode ? state : undefined
   }
   confirmation(turn?: ChatTurn): 'create' | 'edit' | 'memory' | undefined {
-    if (!turn || !this.currentTurn(turn)) return
+    if (!turn) return
+    const pending = this.lifecycle(turn)
+    if (pending && this.currentTask(turn) && (pending.expires === undefined || pending.expires > Date.now()))
+      return 'create'
+    if (!this.currentTurn(turn)) return
     if (turn.memory_review) {
       const active = this.db
         .prepare("SELECT id FROM memory_reviews WHERE json_extract(data,'$.expires_ms')>? LIMIT 2")
@@ -280,9 +344,6 @@ export class Store {
     } else if (turn.proposal) {
       const reviews = this.pending()
       if (reviews.length === 1 && reviews[0].id === turn.id) return 'edit'
-    } else {
-      const pending = this.lifecycle(turn)
-      if (pending && (pending.expires === undefined || pending.expires > Date.now())) return 'create'
     }
   }
   pending() {
@@ -343,7 +404,7 @@ export class Store {
   toolEvent(
     turnId: string,
     at: number,
-    source: 'studio.command' | 'studio.chat' | 'simulation.import',
+    source: 'studio.command' | 'studio.chat' | 'studio.tool' | 'simulation.import',
     tool: string,
     op: string,
     id: string | null,
@@ -369,6 +430,7 @@ export class Store {
         if (turn.pending_task && !this.currentTask(turn)) {
           delete turn.pending_task
           delete turn.suggestions
+          delete turn.option_items
         }
         if (turn.memory_review && (!r.review || turn.memory_review.expires_ms <= this.clock()))
           delete turn.memory_review

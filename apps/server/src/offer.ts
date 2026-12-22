@@ -1,13 +1,17 @@
 import { interactionFacts } from './interactions.ts'
 import { queryMode } from './commission.ts'
-import { dataEvidence, dataSlots, type DataSource } from './dataGuard.ts'
-import { dataDelivery, appOperations, dataGuide, sourceEnabled, layoutsFor } from './capabilities.ts'
+import { directory } from './directory.ts'
+import { boundQuery, dataEvidence, dataSlots, type DataSource } from './dataGuard.ts'
+import { dataDelivery, appOperations, sourceIds, sourceEnabled, layoutsFor } from './capabilities.ts'
 
 import { randomUUID } from 'node:crypto'
 
 import { z } from 'zod'
 import {
   registry,
+  dataSpec,
+  sourceId,
+  queryArguments,
   dataCapacity,
   querySelection,
   type AppVersion,
@@ -236,7 +240,11 @@ export function planGuide(available: readonly Capability[]) {
     '应用动作只允许 ' +
     appOperations(available).join('、') +
     '。brief 只写能由这些动作完成的必要交互，分清用户的生活背景与需要系统实现的行为。' +
-    dataGuide(available, false) +
+    '可用数据主题 ' +
+    sourceIds(available)
+      .flatMap((k) => dataSpec(k)?.topics ?? [k])
+      .join('、') +
+    '。持续数据应用仅从 environment.sources 选，按其字段、模式与使用端限制给出建议。单次查数不生成建议' +
     '。' +
     '建议卡不显示内部字段、操作名或引用编号。brief 写完整交互，benefit 讲实际好处，两者不重复。应用目录 durations_sec 和 targets 是当前时长和目标。仅用户明确参数或相应用途的稳定操作参数可作为新设置。span_ms 是观测间隔，绝不能当作计时时长。不要在需求中混入统计窗口。到期或达标文字提醒必须选 alert。分步仅手动切换，不支持自动连续执行。' +
     'plan={need:用途,brief:具体交互需求,benefit:收益,action:open或modify或create,capabilities:必要能力英文字符串数组}。同用途且满足时优先 open，同用途缺功能才 modify，均须附 target 应用ref。不同用途独立 create。只选解决困难所需的最少能力。手动顺序展示用 text，明确分步计时才选 steps 和 timer，时长缺失先问。翻页、列表、分步计时不能混排。进度自动保留，仅明确逐次留存才用 storage，不能代替自由记事。相邻行为不证明联动。禁止承诺感知、语音、后台推送或提前提醒。能力仅限 ' +
@@ -300,7 +308,8 @@ export const assessment = z.strictObject({
   trigger: z.enum(['linked', 'independent']).optional(),
   data: z
     .strictObject({
-      source: z.enum(Object.keys(registry.sources) as [DataSource, ...DataSource[]]),
+      source: sourceId,
+      params: queryArguments.optional(),
       fields: z.array(z.string()).min(1).max(dataCapacity),
       subject: z.string().optional(),
       quote: z.string().min(1).optional(),
@@ -318,7 +327,7 @@ export const assessment = z.strictObject({
 })
 export type Assessment = z.infer<typeof assessment>
 export const reviewGuide =
-  '有建议时必须附 assessment:{status:supported|unsupported|insufficient}。以下核对字段都放在 assessment 内。必需原文未提供附 missing:true。涉及已有应用时独立核对用途并附 purpose_match，名称或功能相似不等于同一用途。独立核实原话或行为能否支持完整承诺、用途、操作关系、数量及材料，不能以方案本身作证。越界能力为 unsupported；无依据、仅一次查数、虚构目标、未要求计时、冲突或缺条件为 insufficient。用户明确指定计时长度时附 duration_sec（最终整秒），行为时长须来自真实结构化记录，不得引用背景时间。按实际情况附 timer、history(逐次留存)、alert、static_reading 布尔值，组合操作附 trigger:linked|independent；观察顺序只支持独立操作，不支持自动感知。数据应用必须明确持续需求且附 data:{source:注册来源,fields:按展示顺序的字段ID数组,subject:用户指定的注册对象ID(缺失则省略),default_ref:仅引用已确认默认值时为 preferences 与 preference_candidates 合并后的零基下标} 和 data_use:web|device 以及适用的 mode（选自对应来源的 modes，每种模式只能选其 fields）。行为方案的收益夸大时可附 wording:{brief,benefit}，只陈述有证据的手动操作，不改变原目标。'
+  '有建议时必须附 assessment:{status:supported|unsupported|insufficient}。以下核对字段都放在 assessment 内。必需原文未提供附 missing:true。涉及已有应用时独立核对用途并附 purpose_match，名称或功能相似不等于同一用途。独立核实原话或行为能否支持完整承诺、用途、操作关系、数量及材料，不能以方案本身作证。越界能力为 unsupported；无依据、仅一次查数、虚构目标、未要求计时、冲突或缺条件为 insufficient。用户明确指定计时长度时附 duration_sec（最终整秒），行为时长须来自真实结构化记录，不得引用背景时间。按实际情况附 timer、history(逐次留存)、alert、static_reading 布尔值，组合操作附 trigger:linked|independent；观察顺序只支持独立操作，不支持自动感知。数据应用必须明确持续需求且附 data:{source:注册来源,fields:按展示顺序的字段ID数组,subject:用户指定的注册对象ID(缺失则省略，结构化来源改用 params 对象),default_ref:仅引用已确认默认值时为 preferences 与 preference_candidates 合并后的零基下标} 和 data_use:web|device 以及适用的 mode（选自对应来源的 modes，每种模式只能选其 fields）。行为方案的收益夸大时可附 wording:{brief,benefit}，只陈述有证据的手动操作，不改变原目标。'
 export function unsupportedPromise(text: string, review: Assessment) {
   return !text.trim() || review.status === 'unsupported'
 }
@@ -406,7 +415,8 @@ export function propose(
     return reject('invalid_protocol')
   }
   const dynamic = p.capabilities.includes('data')
-  const bound = dynamic ? dataEvidence(review.data, defaults, review.mode) : undefined
+  const checkedData = dynamic ? dataEvidence(review.data, defaults, review.mode) : undefined
+  const bound = checkedData && 'source' in checkedData ? checkedData : undefined
   const defaultRow =
     dynamic && review.data?.default_ref !== undefined ? defaults[review.data.default_ref] : undefined
   if (
@@ -415,7 +425,10 @@ export function propose(
   )
     return reject('invalid_evidence')
   if (dynamic) {
-    if (!bound || 'ask' in bound || !sourceEnabled(available, bound.source)) return reject('invalid_evidence')
+    if (!bound || !sourceEnabled(available, bound.source)) return reject('invalid_evidence')
+    const query = boundQuery(bound.source, bound.subject, bound.mode)
+    if (!query || directory(available)?.permits(query, 'bind') === false)
+      return reject('unsupported_capability')
     if (
       !review.data_use ||
       (review.data_use !== 'web' && (store.simulation || dataDelivery(available, bound.source) !== 'dynamic'))

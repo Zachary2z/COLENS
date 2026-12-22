@@ -1,0 +1,68 @@
+[
+  {
+    "id": "campus",
+    "name": "园区信息",
+    "transport": "streamable-http",
+    "url": "https://example.invalid/mcp",
+    "enabled": false,
+    "bearerEnv": "COLENS_CAMPUS_BEARER",
+    "timeoutMs": 8000,
+    "maxBytes": 65536,
+    "callsPerMinute": 20,
+    "tools": [
+      { "name": "notice", "readOnly": true, "lookup": true },
+      {
+        "name": "measurement",
+        "readOnly": true,
+        "lookup": true,
+        "bind": true,
+        "refresh": true,
+        "mapping": {
+          "fields": {
+            "level": { "key": "value", "label": "读数", "unit": "m", "precision": 1 }
+          },
+          "timeKey": "observed_ms",
+          "refresh": {
+            "mode": "poll",
+            "interval_ms": 120000,
+            "cooldown_ms": 15000,
+            "valid_ms": 180000,
+            "retain_ms": 360000,
+            "retry_ms": 60000
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "amap",
+    "name": "高德地图",
+    "transport": "streamable-http",
+    "url": "https://mcp.amap.com/mcp",
+    "enabled": false,
+    "adapter": "amap",
+    "queryAuth": {
+      "param": "key",
+      "env": "AMAP_MAPS_API_KEY"
+    },
+    "timeoutMs": 15000,
+    "maxBytes": 262144,
+    "callsPerMinute": 20,
+    "tools": [
+      { "name": "maps_geo", "readOnly": true, "lookup": true, "expose": false },
+      { "name": "maps_text_search", "readOnly": true, "lookup": true, "expose": false },
+      {
+        "name": "maps_direction_driving",
+        "readOnly": true,
+        "lookup": true,
+        "bind": false,
+        "refresh": false,
+        "expose": false
+      }
+    ],
+    "sources": [
+      { "id": "amap_place_search", "readOnly": true, "lookup": true, "bind": false, "refresh": false },
+      { "id": "amap_driving_route", "readOnly": true, "lookup": true, "bind": false, "refresh": false }
+    ]
+  }
+]

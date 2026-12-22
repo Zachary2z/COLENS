@@ -1,6 +1,7 @@
 // Shared by the two network hosts. Never import this adapter into Core.
 import {
   dataDueAt,
+  dataSpec,
   dataQueryKey,
   sources,
   type DataResult,
@@ -43,7 +44,8 @@ const codes: Record<number, string> = {
   99: '强雷雹',
 }
 export function endpoint(q: DataQuery) {
-  if (q.source !== 'open-meteo' || !Object.hasOwn(weather.cities, q.city)) throw Error('query')
+  if ('params' in q || q.source !== 'open-meteo' || !Object.hasOwn(weather.cities, q.city))
+    throw Error('query')
   const [lat, lon] = weather.cities[q.city]
   return (
     'https://' +
@@ -75,17 +77,9 @@ export function parseWeather(query: WeatherQuery, body: string, at: number): Dat
     !Number.isFinite(d.longitude) ||
     Math.abs(d.latitude - lat) > 0.5 ||
     Math.abs(d.longitude - lon) > 0.5 ||
-    d.utc_offset_seconds !== 28800 ||
-    c.interval !== 900 ||
-    d.hourly_units[k] !== '%' ||
-    !Array.isArray(h.time) ||
-    !Array.isArray(h[k]) ||
-    h.time.length !== h[k].length ||
-    h.time.length > 5
+    d.utc_offset_seconds !== 28800
   )
     throw Error('metadata')
-  const time_ms = timestamp(c.time)
-  if (time_ms > at + 120000 || at - time_ms >= 1800000) throw Error('outdated')
   const values: DataSnapshot['values'] = {}
   function value(key: DataField, n: unknown) {
     const f = weather.fields[key]
@@ -100,18 +94,35 @@ export function parseWeather(query: WeatherQuery, body: string, at: number): Dat
       throw Error('value')
     return f.type === 'code' ? codes[n] : n
   }
-  for (const field of current) {
-    if (u[field] !== (field === 'weather_code' ? 'wmo code' : weather.fields[field].unit)) throw Error('unit')
-    const v = value(field, c[field])
-    if (v !== undefined) values[field] = { value: v, time_ms }
+  if (c != null) {
+    if (c.interval !== 900) throw Error('metadata')
+    const time_ms = timestamp(c.time)
+    if (time_ms > at + 120000 || at - time_ms >= 1800000) throw Error('outdated')
+    for (const field of current) {
+      if (c[field] == null) continue
+      if (u[field] !== (field === 'weather_code' ? 'wmo code' : weather.fields[field].unit))
+        throw Error('unit')
+      const v = value(field, c[field])
+      if (v !== undefined) values[field] = { value: v, time_ms }
+    }
   }
-  const ends: number[] = h.time.map(timestamp)
-  if (ends.some((e, i) => e % 3600000 !== 0 || (i > 0 && e - ends[i - 1] !== 3600000))) throw Error('hours')
-  const j = ends.findIndex((e) => e > at),
-    end_ms = ends[j]
-  if (j < 0 || end_ms - at > 3600000) throw Error('forecast')
-  const rain = value(k, h[k][j])
-  if (rain !== undefined) values[k] = { value: rain, time_ms: end_ms - 3600000, end_ms }
+  if (h?.[k] != null) {
+    if (
+      d.hourly_units?.[k] !== '%' ||
+      !Array.isArray(h.time) ||
+      !Array.isArray(h[k]) ||
+      h.time.length !== h[k].length ||
+      h.time.length > 5
+    )
+      throw Error('forecast metadata')
+    const ends: number[] = h.time.map(timestamp)
+    if (ends.some((e, i) => e % 3600000 !== 0 || (i > 0 && e - ends[i - 1] !== 3600000))) throw Error('hours')
+    const j = ends.findIndex((e) => e > at),
+      end_ms = ends[j]
+    if (j < 0 || end_ms - at > 3600000) throw Error('forecast')
+    const rain = value(k, h[k][j])
+    if (rain !== undefined) values[k] = { value: rain, time_ms: end_ms - 3600000, end_ms }
+  }
   if (!Object.keys(values).length) throw Error('empty')
   return { query, values, fetched_ms: at }
 }
@@ -147,18 +158,19 @@ export async function boundedBody(
     abort.abort()
   }
 }
-// Keys are bounded by the finite registry. Cache lifetime is the host session.
+// Cache lifetime is the host session. Bound cardinality even with free-form parameters.
 export function dataClient(request: typeof fetch = fetch, now = Date.now) {
   const client = cachedReader<WeatherQuery>((q) => read(q, request, now), now)
   return async (q: DataQuery, refresh = false): Promise<DataResult> =>
-    q.source === 'open-meteo' ? client(q, refresh) : { status: 'unavailable' }
+    !('params' in q) && q.source === 'open-meteo' ? client(q, refresh) : { status: 'unavailable' }
 }
 export function cachedReader<Q extends DataQuery>(load: (q: Q) => Promise<DataSnapshot>, now: () => number) {
   const cache = new Map<string, DataResult>(),
     pending = new Map<string, Promise<DataResult>>(),
-    attempt = new Map<string, number>()
+    attempt = new Map<string, number>(),
+    clocks = new Map<string, { fetched: number; samples: Map<string, number> }>()
   return async (q: Q, refresh = false): Promise<DataResult> => {
-    const policy = sources[q.source].refresh
+    const policy = dataSpec(q.source)!.refresh
     const key = dataQueryKey(q),
       busy = pending.get(key)
     if (busy) return busy
@@ -167,22 +179,32 @@ export function cachedReader<Q extends DataQuery>(load: (q: Q) => Promise<DataSn
       t = now()
     if (last && t >= (attempt.get(key) ?? 0) && t - (attempt.get(key) ?? 0) < policy.cooldown_ms) return last
     if (!refresh && last?.status === 'fresh' && s && t >= s.fetched_ms && t < dataDueAt(q, s)) return last
+    if (!attempt.has(key) && attempt.size >= 128) {
+      const old = [...attempt.keys()].find((k) => !pending.has(k))
+      if (old === undefined) return { status: 'unavailable' }
+      cache.delete(old)
+      attempt.delete(old)
+      clocks.delete(old)
+    }
     attempt.set(key, t)
     const fallback = (): DataResult =>
       s && now() - s.fetched_ms < policy.retain_ms
         ? { status: 'stale', snapshot: s }
         : { status: 'unavailable' }
-    const work = load({ ...q })
+    const work = Promise.resolve()
+      .then(() => load({ ...q }))
       .then((snapshot): DataResult => {
-        const modelTime = (item: DataSnapshot) =>
-          Object.values(item.values).find((v) => v.end_ms === undefined)?.time_ms ?? 0
-        if (
-          s &&
-          (modelTime(snapshot) < modelTime(s) ||
-            Object.keys(s.values).some((k) => !Object.hasOwn(snapshot.values, k)))
+        // Retain watermarks, never splice values from separate responses.
+        const clock = clocks.get(key) ?? { fetched: 0, samples: new Map<string, number>() }
+        if (dataQueryKey(snapshot.query) !== key || snapshot.fetched_ms < clock.fetched) return fallback()
+        const values = Object.fromEntries(
+          Object.entries(snapshot.values).filter(([k, v]) => v.time_ms >= (clock.samples.get(k) ?? 0)),
         )
-          return fallback()
-        return { status: 'fresh', snapshot }
+        if (!Object.keys(values).length) return fallback()
+        clock.fetched = snapshot.fetched_ms
+        for (const [k, v] of Object.entries(values)) clock.samples.set(k, v.time_ms)
+        clocks.set(key, clock)
+        return { status: 'fresh', snapshot: { ...snapshot, values } }
       }, fallback)
       .then((result) => {
         cache.set(key, result)

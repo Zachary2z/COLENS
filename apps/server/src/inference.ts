@@ -64,9 +64,10 @@ export async function invoke(
   role: 'personal' | 'builder',
   detail: string,
   messages: Message[],
-  tools: boolean,
+  tools: boolean | 'web_search',
   signal?: AbortSignal,
 ) {
+  if (tools === 'web_search' && role !== 'personal') throw Error('仅 Personal 可联网搜索')
   const start = Date.now()
   let ok = false,
     info: Metrics = {}

@@ -107,8 +107,9 @@ function ScenarioIcon({ id }: { id: DemoScenarioId }) {
   )
 }
 
-function formatRecentSource(source: 'studio.chat' | 'studio.command' | 'simulation.import'): string {
+function formatRecentSource(source: 'studio.chat' | 'studio.command' | 'studio.tool' | 'simulation.import'): string {
   if (source === 'simulation.import') return '模拟导入'
+  if (source === 'studio.tool') return '工具卡操作'
   if (source === 'studio.command') return '现场卡片'
   return '现场对话'
 }

@@ -5,6 +5,8 @@ import type {
   AppSummary,
   AppVersion,
   ChatInput,
+  ChatOption,
+  ChatSelection,
   ChatTurn,
   Health,
   Review,
@@ -15,6 +17,12 @@ import { dateKey, formatDateDivider, formatGreetingByHour, resolveDataSyncMode, 
 import { AppReuseCard } from './AppReuseCard'
 import { PreferenceConfirmCard, type MemoryReviewResolution } from './PreferenceConfirmCard'
 import { TempToolCard } from './TempToolCard'
+
+function searchText(text: string) {
+  return text.split(/\*\*([^*\n]+)\*\*/g).map((part, i) =>
+    i % 2 ? <strong key={i}>{part}</strong> : part,
+  )
+}
 
 export type ChatFailure = {
   request: ChatInput
@@ -58,6 +66,7 @@ type ChatPanelProps = {
   onOpenReferencedApp: (appId: string) => void
   onFocusModifyApp: (appId: string) => void
   onToolAction: (tool: TempToolView, action: TempToolAction) => void
+  busyToolIds?: Record<string, boolean>
   onDecideMemoryReview: (reviewId: string, accept: boolean) => void
   onClearContext: () => void
   onPreviewProposal: (proposalId: string, review: Review) => void
@@ -123,6 +132,7 @@ export function ChatPanel({
   onOpenReferencedApp,
   onFocusModifyApp,
   onToolAction,
+  busyToolIds,
   onDecideMemoryReview,
   onClearContext,
   onPreviewProposal,
@@ -132,6 +142,7 @@ export function ChatPanel({
   onShowHudMobile,
 }: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const followEnd = useRef(true)
   const composingRef = useRef(false)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [heroFocused, setHeroFocused] = useState(false)
@@ -148,10 +159,14 @@ export function ChatPanel({
     return () => window.clearInterval(id)
   }, [sending, sendingStartedMs])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (sendingStartedMs) followEnd.current = true
+  }, [sendingStartedMs])
+
+  useLayoutEffect(() => {
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [history.length, sending, sendingStartedMs, progress?.summary, chatFailure?.at_ms])
+    if (el && followEnd.current) el.scrollTop = el.scrollHeight
+  }, [history.length, sending, sendingStartedMs, progress?.summary, progress?.draft, chatFailure?.at_ms])
 
   // Build map of proposal_id -> decision outcome from persisted history.
   const decidedMap = new Map<string, 'accepted' | 'cancelled'>()
@@ -178,12 +193,64 @@ export function ChatPanel({
 
   // Any active tool from GET /api/tools not yet present in loaded history.
   const orphanTools = latestTools.filter((t) => !lastToolOccurrence.has(t.id))
-  const latestPendingTask = history.length > 0 ? history[history.length - 1].pending_task : undefined
+  const latestTurn = history.length > 0 ? history[history.length - 1] : undefined
+  const latestTurnId = latestTurn?.id
+  const latestPendingTask = latestTurn?.pending_task
+  const [boundSelection, setBoundSelection] = useState<{
+    selection: ChatSelection
+    boundText: string
+    turnId: string
+    appId?: string
+    simMode: boolean
+  } | null>(null)
+  const prevEnvRef = useRef({
+    appId: activeApp?.app_id,
+    turnId: latestTurnId,
+    simMode: Boolean(simulationMode),
+  })
+
+  // Switching app context, candidate group (latest turn), or Demo Lab invalidates any clicked
+  // option binding and clears unedited bound text so a stale selection can never silently
+  // downgrade into an executable plain-text submit.
+  useEffect(() => {
+    const prev = prevEnvRef.current
+    const nextSim = Boolean(simulationMode)
+    const appChanged = prev.appId !== activeApp?.app_id
+    const turnChanged = prev.turnId !== latestTurnId
+    const simChanged = prev.simMode !== nextSim
+    prevEnvRef.current = { appId: activeApp?.app_id, turnId: latestTurnId, simMode: nextSim }
+    if (!appChanged && !turnChanged && !simChanged) return
+    if (!boundSelection) return
+    const shouldClearText = !simChanged && inputText === boundSelection.boundText
+    setBoundSelection(null)
+    if (shouldClearText) onInputChange('')
+  }, [activeApp?.app_id, latestTurnId, simulationMode, boundSelection, inputText, onInputChange])
+
+  const handleUserInputChange = (val: string) => {
+    // Any manual edit immediately detaches structured selection identity; even editing back to
+    // the same label text sends natural language to Personal rather than replaying a button click.
+    if (boundSelection) setBoundSelection(null)
+    onInputChange(val)
+  }
 
   const handleSubmit = () => {
     const text = inputText.trim()
     if (!text || sending) return
-    onSend({ text, ...(activeApp ? { app_id: activeApp.app_id } : {}), intent: 'auto' })
+    const activeSelection =
+      boundSelection &&
+      boundSelection.boundText === text &&
+      boundSelection.turnId === latestTurnId &&
+      boundSelection.appId === activeApp?.app_id &&
+      boundSelection.simMode === Boolean(simulationMode)
+        ? boundSelection.selection
+        : undefined
+    setBoundSelection(null)
+    onSend({
+      text,
+      ...(activeApp ? { app_id: activeApp.app_id } : {}),
+      intent: 'auto',
+      ...(activeSelection ? { selection: activeSelection } : {}),
+    })
   }
 
   const showOnboarding =
@@ -203,7 +270,9 @@ export function ChatPanel({
 
   return (
     <section className={`chat-col ${showOnboarding ? 'is-hero' : ''}`.trim()}>
-      <div className="chat-scroll" ref={scrollRef}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={({currentTarget: el}) => {
+        followEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+      }}>
         {showOnboarding ? (
           <div className={`onboard-hero ${heroFocused ? 'input-focused' : ''}`.trim()}>
             <div className="optical-emblem">
@@ -245,7 +314,7 @@ export function ChatPanel({
                 }
                 onFocus={() => setHeroFocused(true)}
                 onBlur={() => setHeroFocused(false)}
-                onChange={(e) => onInputChange(e.target.value)}
+                onChange={(e) => handleUserInputChange(e.target.value)}
                 onCompositionStart={() => {
                   composingRef.current = true
                 }}
@@ -336,9 +405,32 @@ export function ChatPanel({
               const decided = turn.proposal ? decidedMap.get(turn.proposal.id) : undefined
               const isDeciding = Boolean(turn.proposal && decidingProposalId === turn.proposal.id)
               const turnTools = turn.tools ?? []
+              const searched = turn.trace?.events.some(
+                e => e.step === 'model' && e.ok && (e.usage?.search_count ?? 0) > 0,
+              )
               // Per PHASE4A_HANDOFF: do not duplicate referenced_apps when turn.kind === 'opened'.
               const turnAppRefs = turn.kind === 'opened' ? [] : (turn.referenced_apps ?? [])
-              const fillEditableReply = (text: string) => {
+              const toSelection = (option: ChatOption): ChatSelection => ({
+                query_ref: option.query_ref,
+                ...(option.action_id !== undefined ? { action_id: option.action_id } : {}),
+                ...(option.choice_ref !== undefined ? { choice_ref: option.choice_ref } : {}),
+                ...(option.action !== undefined ? { action: option.action } : {}),
+                ...(option.revision !== undefined ? { revision: option.revision } : {}),
+                ...(option.target !== undefined ? { target: option.target } : {}),
+                ...(option.turn_id !== undefined ? { turn_id: option.turn_id } : {}),
+              })
+              const fillEditableReply = (text: string, option?: ChatOption) => {
+                setBoundSelection(
+                  option
+                    ? {
+                        selection: toSelection(option),
+                        boundText: text.trim(),
+                        turnId: turn.id,
+                        appId: activeApp?.app_id,
+                        simMode: Boolean(simulationMode),
+                      }
+                    : null,
+                )
                 onInputChange(text)
                 window.setTimeout(() => composerInputRef?.current?.focus(), 0)
               }
@@ -357,8 +449,11 @@ export function ChatPanel({
                         <div className="msg-agent-head">
                           <span className="agent-dot" aria-hidden="true" />
                           <span>COLENS</span>
+                          {searched && <span>· 已联网搜索</span>}
                         </div>
-                        <div className="bubble">{turn.message}</div>
+                        <div className="bubble">
+                          {searched ? searchText(turn.message) : turn.message}
+                        </div>
                       </>
                     ) : turn.message && (!turn.message_source || (!turnTools.length && !turn.proposal && !turn.memory_review && !turn.version)) ? (
                       <div className="card-meta" role="status">{turn.message}</div>
@@ -374,7 +469,7 @@ export function ChatPanel({
                           key={occKey}
                           tool={displayTool}
                           isLatest={isLatest}
-                          busy={sending}
+                          busy={Boolean(busyToolIds?.[tool.id])}
                           onAction={onToolAction}
                         />
                       )
@@ -595,20 +690,40 @@ export function ChatPanel({
                       </div>
                     ) : null}
 
-                    {/* Active Next-Step Suggestions for clarify / unsupported / answer / error */}
+                    {/* Active Next-Step Actions: prefer structured option_items over plain suggestions */}
                     {(turn.kind === 'clarify' ||
                       turn.kind === 'unsupported' ||
                       turn.kind === 'answer' ||
                       turn.kind === 'error') &&
                     isLatestTurn &&
-                    turn.suggestions &&
-                    turn.suggestions.length > 0 ? (
-                      <div className="card-actions">
-                        {turn.suggestions
-                          .filter((sug) => !(turn.kind === 'error' && turn.pending_task && sug === '按原要求重试'))
-                          .map((sug) => (
+                    ((turn.option_items && turn.option_items.length > 0) ||
+                      (turn.suggestions && turn.suggestions.length > 0)) ? (() => {
+                      const structuredItems = (turn.option_items ?? []).filter(
+                        (item) => !(turn.kind === 'error' && turn.pending_task && item.action === 'retry'),
+                      )
+                      const structuredLabels = new Set((turn.option_items ?? []).map((item) => item.label))
+                      const fallbackSuggestions = (turn.suggestions ?? []).filter(
+                        (sug) =>
+                          !structuredLabels.has(sug) &&
+                          !(turn.kind === 'error' && turn.pending_task && sug === '按原要求重试'),
+                      )
+                      if (structuredItems.length === 0 && fallbackSuggestions.length === 0) return null
+                      return (
+                        <div className="card-actions">
+                          {structuredItems.map((item, itemIdx) => (
                             <button
-                              key={sug}
+                              key={`opt:${itemIdx}:${item.action ?? 'choice'}:${item.action_id ?? item.choice_ref ?? item.label}`}
+                              type="button"
+                              className="btn-ghost"
+                              disabled={sending}
+                              onClick={() => fillEditableReply(item.label, item)}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                          {fallbackSuggestions.map((sug, sugIdx) => (
+                            <button
+                              key={`sug:${sugIdx}:${sug}`}
                               type="button"
                               className="btn-ghost"
                               disabled={sending}
@@ -617,8 +732,9 @@ export function ChatPanel({
                               {sug}
                             </button>
                           ))}
-                      </div>
-                    ) : null}
+                        </div>
+                      )
+                    })() : null}
 
                     {/* Proposal Confirmation Card (invalidated if superseded by newer version or turn) */}
                     {turn.kind === 'confirm' && turn.proposal ? (() => {
@@ -679,25 +795,29 @@ export function ChatPanel({
                       )
                     })() : null}
 
-                    {turn.kind === 'error' && isLatestTurn && turn.pending_task &&
-                    turn.suggestions?.includes('按原要求重试') ? (
-                      <div className="card-actions">
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          disabled={sending}
-                          onClick={() =>
-                            onSend({
-                              text: '按原要求重试',
-                              intent: 'auto',
-                              ...(turn.pending_task?.target ? { app_id: turn.pending_task.target.app_id } : {}),
-                            })
-                          }
-                        >
-                          按原要求重试
-                        </button>
-                      </div>
-                    ) : null}
+                    {turn.kind === 'error' && isLatestTurn && turn.pending_task ? (() => {
+                      const retryOption = turn.option_items?.find((item) => item.action === 'retry')
+                      if (!retryOption) return null
+                      return (
+                        <div className="card-actions">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={sending}
+                            onClick={() =>
+                              onSend({
+                                text: retryOption.label,
+                                intent: 'auto',
+                                selection: toSelection(retryOption),
+                                ...(turn.pending_task?.target ? { app_id: turn.pending_task.target.app_id } : {}),
+                              })
+                            }
+                          >
+                            {retryOption.label}
+                          </button>
+                        </div>
+                      )
+                    })() : null}
                   </div>
                 </Fragment>
               )
@@ -711,7 +831,7 @@ export function ChatPanel({
                     key={`live-${tool.id}`}
                     tool={tool}
                     isLatest
-                    busy={sending}
+                    busy={Boolean(busyToolIds?.[tool.id])}
                     onAction={onToolAction}
                   />
                 ))}
@@ -723,7 +843,17 @@ export function ChatPanel({
               <>
                 {sending && pendingText && <div className="msg user"><div className="bubble">{pendingText}</div></div>}
                 <div className="msg ai">
-                  {progress?.summary ? (
+                  {progress?.draft ? (
+                    <>
+                      <div className="msg-agent-head" role="status">
+                        <span className="thinking-spinner" aria-hidden="true" />
+                        <span>COLENS · {progress.stage === 'search' ? '联网查询中' : '正在生成'}</span>
+                      </div>
+                      <div className="bubble" aria-busy="true">
+                        {progress.stage === 'search' ? searchText(progress.draft) : progress.draft}
+                      </div>
+                    </>
+                  ) : progress?.summary ? (
                     <details
                       key={sendingStartedMs}
                       className="thinking-summary"
@@ -731,9 +861,9 @@ export function ChatPanel({
                         if (currentTarget.open) currentTarget.scrollIntoView({ block: 'nearest' })
                       }}
                     >
-                      <summary className="thinking-line" aria-label="thinking · 查看思考摘要">
+                      <summary className="thinking-line" aria-label={progress.stage === 'search' ? stageLabel + ' · 查看思考摘要' : 'thinking · 查看思考摘要'}>
                         <span className="thinking-spinner" aria-hidden="true" />
-                        thinking
+                        {progress.stage === 'search' ? stageLabel : 'thinking'}
                         <svg className="thinking-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                           <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
@@ -800,6 +930,7 @@ export function ChatPanel({
                         type="button"
                         className="btn-ghost"
                         onClick={() => {
+                          setBoundSelection(null)
                           onInputChange(chatFailure.request.text)
                           window.setTimeout(() => composerInputRef?.current?.focus(), 0)
                         }}
@@ -864,7 +995,7 @@ export function ChatPanel({
                         ? `继续调整「${activeApp.name}」，或输入新需求…`
                         : '输入需求或直接开始对话…'
                   }
-                  onChange={(e) => onInputChange(e.target.value)}
+                  onChange={(e) => handleUserInputChange(e.target.value)}
                   onCompositionStart={() => {
                     composingRef.current = true
                   }}

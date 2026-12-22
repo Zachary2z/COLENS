@@ -1,6 +1,7 @@
 export const stages = {
   received: '服务端已接收',
   understand: '正在理解需求',
+  search: '正在请求联网搜索',
   tool: '正在操作工具',
   read: '正在读取应用',
   create: '正在设计应用',
@@ -9,7 +10,7 @@ export const stages = {
   reply: '正在组织回复',
   check: '正在核对结果',
 }
-export type Progress = { stage?: keyof typeof stages; summary?: string }
+export type Progress = { stage?: keyof typeof stages; summary?: string; draft?: string }
 export async function readProgress<T>(
   response: Response,
   update: (p: Progress) => void,
@@ -19,6 +20,7 @@ export async function readProgress<T>(
   const reader = response.body.getReader(),
     decoder = new TextDecoder('utf-8', { fatal: true })
   let buffer = '',
+    draft = '',
     result: T | undefined
   try {
     for (;;) {
@@ -41,8 +43,14 @@ export async function readProgress<T>(
         }
         if (item.type === 'error') throw failure(item.status, item.message)
         if (item.type !== 'progress') throw Error('无法核实处理结果')
-        if (Object.hasOwn(stages, item.stage)) update({ stage: item.stage })
-        else if (typeof item.summary === 'string' && item.summary.length <= 1600)
+        if (Object.hasOwn(stages, item.stage)) {
+          draft = ''
+          update({ stage: item.stage, draft })
+        } else if (typeof item.delta === 'string') {
+          if (draft.length + item.delta.length > 65536) throw Error('回复过长，请核对历史')
+          draft += item.delta
+          update({ draft })
+        } else if (typeof item.summary === 'string' && item.summary.length <= 1600)
           update({ summary: item.summary })
       }
       if (buffer.length > 4000000) throw Error('处理结果过长，请核对历史')

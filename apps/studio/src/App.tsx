@@ -1,9 +1,20 @@
 import type {Progress} from './progress'
+import { buildDataProjectionKey } from './dataProjectionKey'
+import {
+  beginToolAction,
+  createEmptyToolBusyState,
+  finishToolAction,
+  isCurrentToolAction,
+  mergeSingleTool,
+  mergeToolList,
+  type ToolBusyState,
+} from './toolsState'
 import { useCheckedChange } from './components/ChangeSummary'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRuntime, prepareVersion, receiveVersion } from '@lensforge/core'
 import {
   dataQueryKey,
+  readingStatus,
   isServerData,
   nextDataRefreshMs,
   projectData,
@@ -68,6 +79,7 @@ import {
 type RuntimeInstance = ReturnType<typeof createRuntime>
 
 type IsolatedSession = {
+  sessionId: number
   kind: 'proposal' | 'proactive' | 'history' | 'migration'
   proposalId?: string
   suggestionId?: string
@@ -113,7 +125,9 @@ function newReceipt(turns: ChatTurn[], seen: Set<string>, request: ChatInput) {
     !seen.has(t.id) && t.request.text === request.text &&
     (t.request.intent ?? 'auto') === (request.intent ?? 'auto') &&
     t.request.app_id === request.app_id &&
-    JSON.stringify(t.request.tool) === JSON.stringify(request.tool))
+    t.request.seen_turn_id === request.seen_turn_id &&
+    JSON.stringify(t.request.tool) === JSON.stringify(request.tool) &&
+    JSON.stringify(t.request.selection) === JSON.stringify(request.selection))
   return matches.length === 1 ? matches[0] : undefined
 }
 
@@ -148,6 +162,7 @@ export function App() {
   )
   const [dataProjection, setDataProjection] = useState<{
     key: string
+    blocked?: boolean
     loadingMode: 'none' | 'initial' | 'manual' | 'auto'
     result: DataResult | undefined
   } | null>(null)
@@ -164,6 +179,9 @@ export function App() {
   const [apps, setApps] = useState<AppSummary[]>([])
   const [latestTools, setLatestTools] = useState<TempToolView[]>([])
   const latestToolsRef = useRef<TempToolView[]>([])
+  const toolWriteGenRef = useRef(0)
+  const [busyToolIds, setBusyToolIds] = useState<Record<string, boolean>>({})
+  const toolBusyRef = useRef<ToolBusyState>(createEmptyToolBusyState())
   const [tempTimerNowMs, setTempTimerNowMs] = useState(() => Date.now())
   const [history, setHistory] = useState<ChatTurn[]>([])
   const [traces, setTraces] = useState<ExecutionTrace[]>([])
@@ -178,6 +196,7 @@ export function App() {
 
   // Isolated Preview Session (proposal / proactive / history / migration; never writes localStorage)
   const [isolated, setIsolated] = useState<IsolatedSession | null>(null)
+  const isolatedSessionSeqRef = useRef(0)
   const [migrationConflict, setMigrationConflict] = useState<MigrationConflict | null>(null)
   const [storageWarning, setStorageWarning] = useState<StorageWarning | null>(null)
 
@@ -252,9 +271,27 @@ export function App() {
   const chatPreviewRef = useRef<{ epoch: number; trace: string; card?: string } | null>(null)
   const checkInFlightRef = useRef(false)
 
-  const updateLatestTools = useCallback((list: TempToolView[]) => {
-    latestToolsRef.current = list
-    setLatestTools(list)
+  const resetLatestTools = useCallback(() => {
+    toolWriteGenRef.current = 0
+    latestToolsRef.current = []
+    setLatestTools([])
+    setTempTimerNowMs(Date.now())
+  }, [])
+
+  const mergeLatestTools = useCallback((list: TempToolView[], startedGen: number) => {
+    const preserveMissing = toolWriteGenRef.current > startedGen
+    const { tools, advanced } = mergeToolList(latestToolsRef.current, list, preserveMissing)
+    if (advanced) toolWriteGenRef.current += 1
+    latestToolsRef.current = tools
+    setLatestTools(tools)
+    setTempTimerNowMs(Date.now())
+  }, [])
+
+  const mergeSingleLatestTool = useCallback((updated: TempToolView) => {
+    const { tools, advanced } = mergeSingleTool(latestToolsRef.current, updated)
+    if (advanced) toolWriteGenRef.current += 1
+    latestToolsRef.current = tools
+    setLatestTools(tools)
     setTempTimerNowMs(Date.now())
   }, [])
 
@@ -502,16 +539,17 @@ export function App() {
     const id = window.setTimeout(async () => {
       if (envEpochRef.current !== epoch) return
       setTempTimerNowMs(Date.now())
+      const toolsGen = toolWriteGenRef.current
       try {
         const list = await clientRef.current.listTools()
         if (envEpochRef.current !== epoch) return
-        updateLatestTools(list)
+        mergeLatestTools(list, toolsGen)
       } catch {
         // Keep local wall-clock expiry unblock even if transient network error occurs.
       }
     }, delayMs)
     return () => window.clearTimeout(id)
-  }, [nextRunningTempTimerDeadline, updateLatestTools])
+  }, [nextRunningTempTimerDeadline, mergeLatestTools])
 
   const mountProactivePreview = useCallback((suggestion: Suggestion) => {
     if (!suggestion.preview) return
@@ -537,6 +575,7 @@ export function App() {
     const rt = createRuntime(candidate, () => Date.now(), migrated)
     const frame = rt.dispatch('tick')
     setIsolated({
+      sessionId: ++isolatedSessionSeqRef.current,
       kind: 'proactive',
       suggestionId: suggestion.id,
       version: candidate,
@@ -671,6 +710,7 @@ export function App() {
   const loadEnvironment = useCallback(
     async (simulation: boolean, epoch: number, options?: { skipAutoCheck?: boolean }) => {
       const client = clientRef.current
+      const toolsGen = toolWriteGenRef.current
       try {
         const [h, appList, chatList, traceList, toolList] = await Promise.all([
           client.health(),
@@ -686,7 +726,7 @@ export function App() {
         setApps(appList)
         setHistory(chatList)
         setTraces(traceList)
-        updateLatestTools(toolList)
+        mergeLatestTools(toolList, toolsGen)
 
         const savedId = loadActiveAppId(simulation)
         const targetId =
@@ -741,7 +781,7 @@ export function App() {
         setServerError(friendlyError(err, '无法连接本地服务，请先确认已启动 npm run dev:demo'))
       }
     },
-    [mountActiveVersion, runProactiveCheck, getLiveIdleBlocker, updateLatestTools],
+    [mountActiveVersion, runProactiveCheck, getLiveIdleBlocker, mergeLatestTools],
   )
 
   const bootstrap = useCallback(() => {
@@ -799,6 +839,8 @@ export function App() {
     setProactiveBusy(false)
     setPrefBusy(false)
     setSyncBusy(false)
+    toolBusyRef.current = createEmptyToolBusyState()
+    setBusyToolIds({})
 
     // Discard old environment state & caches completely before reloading
     activeRuntimeRef.current = null
@@ -806,7 +848,7 @@ export function App() {
     setActiveFrame(null)
     setRecords([])
     setApps([])
-    updateLatestTools([])
+    resetLatestTools()
     setHistory([])
     setTraces([])
     setVersions([])
@@ -870,6 +912,7 @@ export function App() {
       if (simBusy) return
       if (document.visibilityState === 'hidden') return
       const epoch = envEpochRef.current
+      const toolsGen = toolWriteGenRef.current
       try {
         const [h, toolList] = await Promise.all([
           clientRef.current.health(),
@@ -877,7 +920,7 @@ export function App() {
         ])
         if (envEpochRef.current !== epoch) return
         setHealth(h)
-        updateLatestTools(toolList)
+        mergeLatestTools(toolList, toolsGen)
       } catch {
         // Ignore transient focus refresh failure.
       }
@@ -888,7 +931,7 @@ export function App() {
       window.removeEventListener('focus', refreshOnFocus)
       document.removeEventListener('visibilitychange', refreshOnFocus)
     }
-  }, [updateLatestTools, simBusy])
+  }, [mergeLatestTools, simBusy])
 
   // 250ms Runtime Clock Loop (active session + isolated preview session)
   useEffect(() => {
@@ -952,7 +995,7 @@ export function App() {
     async (
       version: AppVersion,
       refresh: boolean,
-      isIsolatedSession: boolean,
+      isolatedSessionId: number | null,
       trigger: 'initial' | 'manual' | 'auto' = refresh ? 'manual' : 'initial',
     ) => {
       const query = version.config.data
@@ -964,7 +1007,8 @@ export function App() {
       const queryKey = dataQueryKey(query)
       const space = sim ? (health?.nba_replay?.simulated ? 'replay' : 'sim') : 'prod'
       const cacheKey = `${space}:${queryKey}`
-      const projKey = `${space}:${isIsolatedSession ? 'iso' : 'act'}:${version.app_id}:${version.revision}:${queryKey}`
+      const projKey = buildDataProjectionKey(space, version, isolatedSessionId)
+      if (!projKey) return
 
       // Abort any superseded in-flight request (e.g. rapid query or app switch).
       if (dataAbortRef.current) {
@@ -1001,17 +1045,12 @@ export function App() {
           : undefined
         const res = await clientRef.current.fetchData(query, refresh, controller.signal, expectedReplay)
         if (envEpochRef.current !== epoch || dataReqSeqRef.current !== reqSeq) return
+        if (res.status === 'unavailable') delete lastDataSnapshotRef.current[cacheKey]
         if (res.snapshot) {
           lastDataSnapshotRef.current[cacheKey] = res.snapshot
         }
         const now = Date.now()
-        const projectedStatus =
-          res.status === 'unavailable'
-            ? 'unavailable'
-            : res.status === 'stale' ||
-                (res.snapshot && (now - res.snapshot.fetched_ms >= 900000 || now < res.snapshot.fetched_ms))
-              ? 'stale'
-              : 'fresh'
+        const projectedStatus = readingStatus(query, res, now, Object.values(version.config.components).flatMap((c) => c.type === 'Data' ? [c.field] : []))
         dataFailCountRef.current = projectedStatus === 'fresh' ? 0 : dataFailCountRef.current + 1
         setDataNowMs(now)
         setDataProjection({ key: projKey, loadingMode: 'none', result: res })
@@ -1020,13 +1059,14 @@ export function App() {
         if (controller.signal.aborted) return
         if (envEpochRef.current !== epoch || dataReqSeqRef.current !== reqSeq) return
         dataFailCountRef.current += 1
-        if (err instanceof ApiClientError && err.status === 409) delete lastDataSnapshotRef.current[cacheKey]
+        const blocked = err instanceof ApiClientError && [400, 403, 409].includes(err.status)
+        if (blocked) delete lastDataSnapshotRef.current[cacheKey]
         const cached = lastDataSnapshotRef.current[cacheKey]
         const fallback: DataResult = cached
           ? { status: 'stale', snapshot: cached }
           : { status: 'unavailable' }
         setDataNowMs(Date.now())
-        setDataProjection({ key: projKey, loadingMode: 'none', result: fallback })
+        setDataProjection({ key: projKey, loadingMode: 'none', result: fallback, blocked })
       } finally {
         if (dataReqSeqRef.current === reqSeq) {
           dataInFlightRef.current = false
@@ -1047,7 +1087,7 @@ export function App() {
       }
       setIsolated((curr) => (curr ? { ...curr, frame } : null))
       if (frame.refresh && isolated.version.config.data) {
-        void fetchExternalData(isolated.version, true, true, 'manual')
+        void fetchExternalData(isolated.version, true, isolated.sessionId, 'manual')
       }
       return
     }
@@ -1071,12 +1111,13 @@ export function App() {
     }
     setActiveFrame(frame)
     if (frame.refresh && activeVersion?.config.data) {
-      void fetchExternalData(activeVersion, true, false, 'manual')
+      void fetchExternalData(activeVersion, true, null, 'manual')
     }
   }
 
   const refreshAllAfterMutation = async (epoch = envEpochRef.current) => {
     const client = clientRef.current
+    const toolsGen = toolWriteGenRef.current
     const [h, list, hist, traceList, toolList] = await Promise.all([
       client.health(),
       client.listApps(),
@@ -1089,7 +1130,7 @@ export function App() {
     setApps(list)
     setHistory(hist)
     setTraces(traceList)
-    updateLatestTools(toolList)
+    mergeLatestTools(toolList, toolsGen)
 
     if (phase4bReady) {
       try {
@@ -1110,9 +1151,16 @@ export function App() {
     const epoch = envEpochRef.current
     const isStructuredTool = Boolean(payload.tool)
     // Per PHASE4A_HANDOFF: structured tool commands never carry app_id or non-auto intent.
+    const latestVisibleTurnId = history.at(-1)?.id
     const requestPayload: ChatInput = isStructuredTool
       ? { text: trimmed, tool: payload.tool }
-      : { ...payload, text: trimmed }
+      : {
+          ...payload,
+          text: trimmed,
+          ...(!payload.selection && payload.seen_turn_id === undefined
+            ? { seen_turn_id: latestVisibleTurnId ?? null }
+            : {}),
+        }
     const seen = new Set(history.map(t => t.id))
     receiptsBeforeSend.current = seen
     const startedAt = Date.now()
@@ -1129,6 +1177,12 @@ export function App() {
         if(envEpochRef.current===epoch)setProgress(prev=>({...prev,...event}))
       })
       if (envEpochRef.current !== epoch) return
+      // Replace the transient preview and pending user bubble together, before
+      // the remaining app, preference and history refresh requests finish.
+      setHistory(prev => prev.some(item => item.id === turn.id) ? prev : [...prev, turn])
+      setSendingStartedMs(null)
+      setPendingText(null)
+      setProgress({})
       setServerError(null)
       await refreshAllAfterMutation(epoch)
       if (envEpochRef.current !== epoch) return
@@ -1156,10 +1210,12 @@ export function App() {
       }
     } catch (err) {
       if (envEpochRef.current !== epoch) return
+      setProgress({})
       const msg = friendlyError(err, '本次请求未完成，请先核对当前状态')
       const isUnknown = !(err instanceof ApiClientError && err.status >= 400 && err.status < 500)
       if (!isStructuredTool) handleInputChange(trimmed)
       try {
+        const toolsGen = toolWriteGenRef.current
         const [h, list, hist, traceList, toolList] = await Promise.all([
           clientRef.current.health(),
           clientRef.current.listApps(),
@@ -1172,7 +1228,7 @@ export function App() {
         setApps(list)
         setHistory(hist)
         setTraces(traceList)
-        updateLatestTools(toolList)
+        mergeLatestTools(toolList, toolsGen)
         setServerError(null)
         const recovered = isUnknown && newReceipt(hist, seen, requestPayload)
         if (recovered) {
@@ -1224,6 +1280,7 @@ export function App() {
     const rt = createRuntime(candidate, () => Date.now(), migrated)
     const frame = rt.dispatch('tick')
     setIsolated({
+      sessionId: ++isolatedSessionSeqRef.current,
       kind: 'proposal',
       proposalId,
       version: candidate,
@@ -1518,6 +1575,7 @@ export function App() {
     const rt = createRuntime(ver, () => Date.now())
     const frame = rt.dispatch('tick')
     setIsolated({
+      sessionId: ++isolatedSessionSeqRef.current,
       kind: 'history',
       version: ver,
       runtime: rt,
@@ -1548,6 +1606,7 @@ export function App() {
     const rt = createRuntime(targetVersion, () => Date.now(), migrated.value)
     const frame = rt.dispatch('tick')
     setIsolated({
+      sessionId: ++isolatedSessionSeqRef.current,
       kind: 'migration',
       version: targetVersion,
       runtime: rt,
@@ -1603,9 +1662,42 @@ export function App() {
     showNotice('已重置本端运行进度与记录')
   }
 
-  const handleToolAction = (_tool: TempToolView, action: TempToolAction) => {
-    if (sending) return
-    void handleSendChat({ text: action.label, tool: action.command })
+  const handleToolAction = async (tool: TempToolView, action: TempToolAction) => {
+    const started = beginToolAction(toolBusyRef.current, envEpochRef.current, tool.id)
+    if (!started) return
+    const { token } = started
+    toolBusyRef.current = started.state
+    setBusyToolIds(started.state.busy)
+    try {
+      const updated = await clientRef.current.toolAction({
+        id: tool.id,
+        revision: tool.revision,
+        action_id: action.id,
+      })
+      if (!isCurrentToolAction(toolBusyRef.current, envEpochRef.current, token)) return
+      mergeSingleLatestTool(updated)
+      setServerError(null)
+    } catch (err) {
+      if (!isCurrentToolAction(toolBusyRef.current, envEpochRef.current, token)) return
+      // Never blindly resend on version conflict or unknown network error; re-read authoritative tool state.
+      try {
+        const toolsGen = toolWriteGenRef.current
+        const refreshed = await clientRef.current.listTools()
+        if (!isCurrentToolAction(toolBusyRef.current, envEpochRef.current, token)) return
+        mergeLatestTools(refreshed, toolsGen)
+      } catch {
+        if (!isCurrentToolAction(toolBusyRef.current, envEpochRef.current, token)) return
+        // Keep existing state and notify user if server is unreachable.
+      }
+      if (!isCurrentToolAction(toolBusyRef.current, envEpochRef.current, token)) return
+      showNotice(friendlyError(err, '工具状态已更新，请核对最新数值后再试'))
+    } finally {
+      const nextBusy = finishToolAction(toolBusyRef.current, envEpochRef.current, token)
+      if (nextBusy !== toolBusyRef.current) {
+        toolBusyRef.current = nextBusy
+        setBusyToolIds(nextBusy.busy)
+      }
+    }
   }
 
   const handleOpenReferencedApp = (appId: string) => {
@@ -1661,10 +1753,9 @@ export function App() {
   // 3) Re-project staleness on 30s local clock tick without extra network requests
   const displayedDataQuery = displayedVersion?.config.data
   const displayedQueryKey = displayedDataQuery ? dataQueryKey(displayedDataQuery) : null
-  const dataProjKey =
-    displayedVersion && displayedQueryKey
-      ? `${simMode ? (health?.nba_replay?.simulated ? 'replay' : 'sim') : 'prod'}:${isolated ? 'iso' : 'act'}:${displayedVersion.app_id}:${displayedVersion.revision}:${displayedQueryKey}`
-      : null
+  const isolatedSessionId = isolated?.sessionId ?? null
+  const dataSpace = simMode ? (health?.nba_replay?.simulated ? 'replay' : 'sim') : 'prod'
+  const dataProjKey = buildDataProjectionKey(dataSpace, displayedVersion, isolatedSessionId)
 
   useEffect(() => {
     // Never carry a previous app/query toast over to a newly selected app or target.
@@ -1711,7 +1802,7 @@ export function App() {
         setLocalNotice(null)
       }
       if (action !== 'pause' && displayedVersion?.config.data?.source === 'bdl-nba') {
-        void fetchExternalData(displayedVersion, false, !!isolated, 'initial')
+        void fetchExternalData(displayedVersion, false, isolatedSessionId, 'initial')
       }
     } catch (err) {
       if (envEpochRef.current === epoch) setSimNotice(friendlyError(err, '切换回放状态失败'))
@@ -1735,8 +1826,8 @@ export function App() {
       return
     }
     dataFailCountRef.current = 0
-    void fetchExternalData(displayedVersion, false, Boolean(isolated), 'initial')
-  }, [dataProjKey, displayedVersion, fetchExternalData, isolated])
+    void fetchExternalData(displayedVersion, false, isolatedSessionId, 'initial')
+  }, [dataProjKey, displayedVersion, fetchExternalData, isolatedSessionId])
 
   const activeDataResult =
     dataProjKey && dataProjection?.key === dataProjKey ? dataProjection.result : undefined
@@ -1750,24 +1841,26 @@ export function App() {
       health?.nba_replay?.simulated &&
       !health.nba_replay.playing,
   )
+  const bindingBlocked = dataProjection?.key === dataProjKey && dataProjection?.blocked
   const isDataForeground = Boolean(
     !simBusy && hudOpen && pageVisible && displayedVersion?.config.data && dataProjKey && !isReplayPaused,
   )
   useEffect(() => {
-    if (!isDataForeground || !displayedVersion?.config.data || activeDataLoadingMode !== 'none') return
+    if (bindingBlocked || !isDataForeground || !displayedVersion?.config.data || activeDataLoadingMode !== 'none') return
     const delayMs = nextDataRefreshMs(
       displayedVersion.config.data,
       activeDataResult,
       Date.now(),
       dataFailCountRef.current,
     )
+    if (!Number.isFinite(delayMs)) return
     const epoch = envEpochRef.current
     const timer = window.setTimeout(() => {
       if (envEpochRef.current !== epoch) return
-      void fetchExternalData(displayedVersion, false, Boolean(isolated), 'auto')
+      void fetchExternalData(displayedVersion, false, isolatedSessionId, 'auto')
     }, delayMs)
     return () => window.clearTimeout(timer)
-  }, [isDataForeground, displayedVersion, activeDataResult, activeDataLoadingMode, fetchExternalData, isolated])
+  }, [bindingBlocked, isDataForeground, displayedVersion, activeDataResult, activeDataLoadingMode, fetchExternalData, isolatedSessionId])
 
   // Re-project staleness smoothly on local clock tick & immediately when returning to foreground.
   useEffect(() => {
@@ -2163,7 +2256,8 @@ export function App() {
             handleOpenReferencedApp(id)
           }}
           onFocusModifyApp={handleFocusModifyApp}
-          onToolAction={handleToolAction}
+          onToolAction={(tool, action) => void handleToolAction(tool, action)}
+          busyToolIds={busyToolIds}
           onDecideMemoryReview={(reviewId, accept) => void handleDecideMemoryReview(reviewId, accept)}
           onClearContext={() => {
             activeRuntimeRef.current = null

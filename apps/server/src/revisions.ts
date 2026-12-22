@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { querySelection, dataFields, type AppConfig, type Issue } from '@lensforge/core'
+import { querySelection, fieldLabel, type AppConfig, type Issue } from '@lensforge/core'
 import { fieldId, subjectAnswer, dataSlots, type DataSource } from './dataGuard.ts'
 
 // Data changes reference registry keys. Literal content changes reference source spans.
@@ -12,6 +12,7 @@ export const delta = z.strictObject({
 })
 type Change = z.infer<typeof delta>
 export type Work = {
+  partial?: Record<string, unknown>
   dispositions?: {
     input: string
     original: string
@@ -210,7 +211,7 @@ export function verifyFields(config: AppConfig, work: Work): Issue | undefined {
   if (
     work.subject &&
     (!binding ||
-      ('team' in binding ? binding.team : binding.city) !== work.subject ||
+      querySelection(binding).subject !== work.subject ||
       (work.range && (!('mode' in binding) || binding.mode !== work.range)))
   )
     return {
@@ -244,8 +245,8 @@ export function verifyFields(config: AppConfig, work: Work): Issue | undefined {
     }
 }
 
-export function fieldLabels(work: Work) {
-  return revisedFields(work)?.map((k) => dataFields[k as keyof typeof dataFields].label)
+export function fieldLabels(work: Work, source?: string) {
+  return revisedFields(work)?.map((k) => fieldLabel(source, k))
 }
 
 // Start from the stable projection unless revising an uncommitted candidate.

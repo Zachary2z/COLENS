@@ -1,13 +1,28 @@
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { directory } from './directory.ts'
+import { rememberFacts } from './replies.ts'
+import {
+  dataSpec,
+  querySelection,
+  queryParams,
+  inputSchema,
+  makeQuery,
+  queryArguments,
+  sourceId,
+} from '@lensforge/core'
 import { progress, publicDecision } from './progress.ts'
 import { groundedItems } from './material.ts'
-import { impact } from './impact.ts'
+import { impact, reviewKey } from './impact.ts'
 import { adjustments, parameterEdit, legacyBasis } from './params.ts'
 import { initialWork, delta, editWork, mergeProjection, type Work } from './revisions.ts'
 import { verifyConsent } from './consent.ts'
 import { appContext, contextManager } from './conversation.ts'
 import {
   draft,
+  pauseDraft,
+  revokeDraftGrant,
+  noteDraftDisplayTurn,
   citation,
   materials,
   resumeDecision,
@@ -15,25 +30,27 @@ import {
   projectionFields,
   validScope,
   describeDraft,
-  environment,
+  environment, capabilityCatalog,
+  type PendingBuild,
   type Scope,
   type Resume,
 } from './commission.ts'
-import { type DataSource, dataEvidence, subjectAnswer } from './dataGuard.ts'
+import { type DataSource, dataEvidence, dataSlots, subjectAnswer, boundQuery, mergeParams } from './dataGuard.ts'
 
 import { needsOfferSummary } from './feedback.ts'
 import { invoke } from './inference.ts'
 import { z } from 'zod'
 import {
   dataSubject,
-  dataOptions,
+  dataCapacity, dataOptions,
   validProjection,
   type QueryMode,
-  dataFields,
+  fieldLabel,
   TempCommandSchema,
   type AppReference,
   type Capability,
   type AppVersion,
+  type ChatOption,
   type ChatTurn,
   type TempCommand,
 } from '@lensforge/core'
@@ -67,8 +84,8 @@ import {
   protocolIssues,
   internalField,
 } from './offer.ts'
-import { personalPrompt } from './prompts.ts'
-import { supported } from './capabilities.ts'
+import { personalPrompt, searchPrompt } from './prompts.ts'
+import { sourceEnabled, supported } from './capabilities.ts'
 
 import { interactionFacts } from './interactions.ts'
 // Summarize what is visible and what the bindings actually do. Never infer device progress.
@@ -84,7 +101,7 @@ export function reference({ app_id, revision, config: c }: AppVersion): AppRefer
       const src = c.timers[x.timer_id].duration_source
       return x.label + (src.type === 'param' ? c.params[src.key] + '秒' : '按步骤计时')
     }
-    if (x.type === 'Data') return (c.data ? dataSubject(c.data) : '') + dataFields[x.field].label
+    if (x.type === 'Data') return (c.data ? dataSubject(c.data) : '') + fieldLabel(c.data?.source,x.field)
     const def = c.state[x.type === 'Step' ? x.steps_key : x.key]
     return def.type === 'integer'
       ? x.type
@@ -104,6 +121,8 @@ export function openExisting(store: Store, base: ChatTurn, id: string) {
   const version = store.read(id)
   event(base.trace, 'read_app', id + ' v' + version.revision, true, start)
   return store.atomic(() => {
+    clearPendingLookup(store)
+    pauseDraft(store)
     store.toolEvent(
       base.id,
       store.clock(),
@@ -180,6 +199,7 @@ function snapshot(
   base: ChatTurn,
   available: readonly Capability[],
   selectedPrefs: ReturnType<typeof preferences>,
+  search: boolean,
 ) {
   const { text, app_id } = base.request
   const last = store.latest(),
@@ -258,6 +278,7 @@ function snapshot(
   const pref = preferenceSnapshot(store, selectedPrefs.length > 1, selectedPrefs)
   const offered = currentInvitation(store)
   const card = activeOffer(store)?.card
+  const capabilities = capabilityCatalog(available, store.simulation)
   const fixed = {
     opportunity: card && {
       id: card.id,
@@ -292,7 +313,33 @@ function snapshot(
       .flatMap((x) => x.keys.filter((k) => k.startsWith('need:')).map((k) => k.slice(5, 105)))
       .slice(0, 3),
     requested_operation: base.request.intent ?? 'auto',
-    environment: environment(available, store),
+    environment: environment(available, store, capabilities),
+    last_lookup: lookupMaterial(store),
+    pending_lookup: (() => {
+      const group = activeCandidateGroup(store)
+      if (!group) return undefined
+      if (group.owner === 'draft')
+        return {
+          ref: group.ref,
+          source: group.source,
+          ...(group.slot && { slot: group.slot }),
+          operation: group.operation,
+          target: appRef(group.target?.app_id),
+          params: group.params,
+          fields: group.fields,
+          range: group.range,
+          candidates: group.choices.map(({ ref, label }) => ({ ref, label })),
+        }
+      return {
+        ref: group.ref,
+        source: group.source,
+        ...(group.slot && { slot: group.slot }),
+        params: group.params,
+        fields: group.fields,
+        range: group.range,
+        candidates: group.choices.map(({ ref, label }) => ({ ref, label })),
+      }
+    })(),
     draft,
     last_result:
       last && !memoryTurn(last)
@@ -328,24 +375,28 @@ function snapshot(
       base: x.proposal!.review.base.revision,
       changes: x.proposal!.review.diff.slice(0, 12).map((x) => ({ op: x.op, path: x.path })),
       impact: impact(store.read(x.proposal!.review.base.app_id), x.proposal!.review.candidate),
+      query: x.proposal!.review.candidate.config.data,
+      fields: dataSlots(x.proposal!.review.candidate.config).map((x) => x.key),
       candidate: store.meta<{ work?: Work }>('review:' + x.proposal!.id)?.work,
     })),
     tools,
     totals: Object.fromEntries(totals),
-    apps: catalog(apps).map((item, i) => ({
-      ...item,
-      revision: apps[i].app.revision,
-      parameters: store.read(apps[i].app.app_id).config.params,
-      delivery: store.delivery(apps[i].app.app_id)?.sync.status ?? 'saved',
-    })),
+    apps: catalog(apps).map((item, i) => {
+      const app = apps[i].app
+      const config = store.read(app.app_id).config
+      return {
+        ...item,
+        revision: app.revision,
+        parameters: config.params,
+        ...(config.data && { query: config.data, fields: dataSlots(config).map((x) => x.key) }),
+        delivery: store.delivery(app.app_id)?.sync.status ?? 'saved',
+      }
+    }),
     clauses: clauses(text),
     ...pref.context,
-    actions: operations
-      .filter(
-        (a) =>
-          a.policy.effect !== 'query' && (!a.binding || tools.some((t) => t.allowed.includes(a.operation))),
-      )
-      .map((a) => a.guide),
+    actions: capabilities.local.filter(
+      (a) => a.effect !== 'query' && (!a.binding || tools.some((t) => t.allowed.includes(a.operation))),
+    ),
     now_ms: now,
   }
   const system = personalPrompt(
@@ -355,6 +406,7 @@ function snapshot(
       : '',
     planGuide(available),
     fixed.confirmation,
+    search,
   )
   const history = memory.history({ system, fixed })
   const ctx = { ...fixed, ...history, previous: fixed.previous }
@@ -364,6 +416,7 @@ function snapshot(
     : undefined
   return {
     ctx,
+    search,
     entries,
     apps,
     shownPrefs: pref.rows,
@@ -380,6 +433,14 @@ const ref = z.string().min(1).max(16)
 const linkSchema = z.strictObject({
   mode: z.enum(['follow', 'aside', 'switch', 'revise', 'respond']),
   ref,
+})
+const searchRequest = z.strictObject({
+  kind: z.literal('web_search'),
+  // Limit accidental disclosure of credentials, contact details and private URLs.
+  query: z.string().trim().min(1).max(320)
+    .refine((q) => !/[\r\n@]|\bsk-[\w-]{8,}|\d{11,}|https?:\/\//i.test(q)),
+  link: linkSchema.optional(),
+  relation: z.enum(['aside', 'switch']).optional(),
 })
 // A handoff requests work. Only the server can bind an app version, supply
 // source text or approve a write. Optional constraints can only add checks.
@@ -418,6 +479,8 @@ const build = z.strictObject({
   literal_tokens: z.array(z.string().min(3).max(48)).max(12).optional(),
   brief: brief.optional(),
   kind: z.literal('build'),
+  query_ref: z.uuid().optional(),
+  choice_ref: z.string().min(1).max(16).optional(),
   subject: quote.nullable().optional(),
   adjustments: adjustments.optional(),
   changes: z.array(delta).min(1).max(8).optional(),
@@ -432,6 +495,7 @@ const build = z.strictObject({
   plan: planSchema.optional(),
 })
 export type BuildTask = {
+  partial?:Record<string,unknown>
   subject?: string
   needsSubject?: boolean
   adopted?: boolean
@@ -488,27 +552,395 @@ const suggestion = z.strictObject({
   revision: z.int().positive(),
   action: z.enum(['try', 'accept', 'reject']),
 })
+// References retain parameters only. A previous read never grants another read or write.
+type Material = {
+  ref: string
+  source: string
+  params: Record<string, unknown>
+  range?: string
+  fields?: string[]
+  expires: number
+}
+const readings = new WeakMap<Store, Material>()
+function lookupMaterial(store: Store) {
+  const last = readings.get(store)
+  if (last && store.clock() < last.expires && store.receipt(last.ref)) return last
+}
+type PendingLookupChoice = {
+  displayTurnIds?: string[]
+  ref: string
+  source: string
+  slot?: string
+  params: Record<string, unknown>
+  range?: string
+  fields?: string[]
+  expires: number
+  choices: { ref: string; label: string; patch: Record<string, unknown>; slot?: string }[]
+}
+const pendingChoices = new WeakMap<Store, PendingLookupChoice>()
+function pendingLookup(store: Store) {
+  const item = pendingChoices.get(store)
+  if (item && store.clock() < item.expires && store.receipt(item.ref)) return item
+}
+export function clearPendingLookup(store: Store) {
+  pendingChoices.delete(store)
+}
+function activeDraftChoices(store: Store) {
+  const d = draft(store)
+  if (!d?.continuable || d.state.step !== 'subject' || !d.state.choices?.length || !d.state.query) return
+  if (d.state.choiceExpires !== undefined && store.clock() >= d.state.choiceExpires) return
+  return d
+}
+export function buildChoiceOptions(
+  choices: readonly { ref: string; label: string }[] | undefined,
+  queryRef: string,
+  turnId: string,
+  suggestions?: readonly string[],
+  limit = 3,
+  extra?: {
+    actionId?: string
+    revision?: number
+    target?: { app_id: string; revision: number }
+    primaryAction?: { label: string; action: NonNullable<ChatOption['action']>; action_id: string }
+  },
+): ChatOption[] | undefined {
+  const items: ChatOption[] = []
+  const meta = {
+    ...(extra?.revision !== undefined ? { revision: extra.revision } : {}),
+    ...(extra?.target ? { target: extra.target } : {}),
+    turn_id: turnId,
+  }
+  if (extra?.primaryAction) {
+    items.push({
+      label: extra.primaryAction.label,
+      query_ref: queryRef,
+      action: extra.primaryAction.action,
+      action_id: extra.primaryAction.action_id,
+      ...meta,
+    })
+  }
+  if (choices?.length) {
+    for (const c of choices.slice(0, limit)) {
+      items.push({
+        label: c.label,
+        query_ref: queryRef,
+        choice_ref: c.ref,
+        action: 'choice',
+        ...(extra?.actionId ? { action_id: extra.actionId } : {}),
+        ...meta,
+      })
+    }
+  }
+  if (suggestions?.includes('取消')) {
+    items.push({
+      label: '取消',
+      query_ref: queryRef,
+      action: 'cancel',
+      ...(extra?.actionId ? { action_id: extra.actionId } : {}),
+      ...meta,
+    })
+  }
+  return items.length ? items : undefined
+}
+export function buildDraftOptions(
+  state: PendingBuild,
+  turnId: string,
+  suggestions?: readonly string[],
+  target?: { app_id: string; revision: number },
+): ChatOption[] | undefined {
+  const revision = state.work?.revision ?? 1
+  const taskRef = state.taskId ?? state.id
+  const groupRef = state.choices?.length ? (state.choiceRef ?? state.id) : taskRef
+  const actionId = state.grantId
+  let primaryAction: { label: string; action: NonNullable<ChatOption['action']>; action_id: string } | undefined
+  if (actionId && suggestions?.[0] && suggestions[0] !== '取消') {
+    if (state.mode) {
+      primaryAction = { label: suggestions[0], action: 'lifetime', action_id: actionId }
+    } else if (state.step === 'proposal') {
+      primaryAction = { label: suggestions[0], action: 'proposal', action_id: actionId }
+    } else if (state.step === 'retry' && state.offered) {
+      primaryAction = { label: suggestions[0], action: 'retry', action_id: actionId }
+    } else if (state.step === 'web' && state.offered) {
+      primaryAction = { label: suggestions[0], action: 'web', action_id: actionId }
+    } else if (state.step === 'approval' && state.offered) {
+      primaryAction = {
+        label: suggestions[0],
+        action: state.offered.effect === 'preview' ? 'preview' : 'approve',
+        action_id: actionId,
+      }
+    }
+  }
+  return buildChoiceOptions(state.choices, groupRef, turnId, suggestions, 2, {
+    actionId,
+    revision,
+    target,
+    primaryAction,
+  })
+}
+export async function executePendingLookupChoice(
+  store: Store,
+  base: ChatTurn,
+  pending: PendingLookupChoice,
+  picked: { ref: string; label: string; patch: Record<string, unknown>; slot?: string },
+  available: readonly Capability[],
+): Promise<ChatTurn> {
+  const t = base.trace
+  const latestBefore = store.latest()?.id
+  const service = directory(available)
+  const lookups = environment(available, store).lookups
+  if (!service || !Object.hasOwn(lookups, pending.source) || (base.request.intent ?? 'auto') !== 'auto') {
+    event(t, 'guard', 'lookup_denied', false)
+    return store.record({ ...base, kind: 'clarify', message: '当前未授权该查询。' })
+  }
+  const specInput = dataSpec(pending.source)?.input
+  const applied = applyChoicePatch(pending.params, picked.patch, undefined, specInput)
+  if (!applied.ok) {
+    event(t, 'guard', 'conflicting_lookup_choice', false)
+    return store.record({
+      ...base,
+      kind: 'clarify',
+      message: '所选候选与当前查询参数冲突，未执行。请重新确认具体选项。',
+    })
+  }
+  progress('read')
+  const answer = await service.lookup(pending.source, applied.params, pending.fields, pending.range)
+  if (store.latest()?.id !== latestBefore) {
+    event(t, 'guard', 'stale_turn', false)
+    return store.record({ ...base, kind: 'clarify', message: '会话已更新，未采用查询结果。' })
+  }
+  if (answer.status === 'unavailable' && 'choices' in answer && answer.choices?.length) {
+    const choices = answer.choices.map((c, i) => ({
+      ref: 'C' + (i + 1),
+      label: c.label,
+      patch: c.patch,
+      ...(c.slot ? { slot: c.slot } : {}),
+    }))
+    const baseParams =
+      'partial_resolved' in answer && answer.partial_resolved
+        ? mergeParams(applied.params, answer.partial_resolved, specInput)
+        : applied.params
+    const detail = 'detail' in answer && answer.detail ? answer.detail : '存在多个候选位置，请选择具体一项。'
+    const slot = 'slot' in answer && typeof answer.slot === 'string' ? answer.slot : undefined
+    event(t, 'guard', 'lookup.ambiguous', false)
+    rememberFacts(t, {
+      lookup: {
+        status: 'ambiguous',
+        source: pending.source,
+        reason: 'reason' in answer ? answer.reason : 'ambiguous_place',
+        detail,
+        candidates: choices.map(({ ref, label }) => ({ ref, label })),
+      },
+      operation: 'lookup',
+    })
+    const suggestions = choices.map((c) => c.label).slice(0, 3)
+    const turn = store.record({
+      ...base,
+      kind: 'clarify',
+      message: detail,
+      suggestions,
+      option_items: buildChoiceOptions(choices, base.id, base.id, suggestions, 3),
+    })
+    pendingChoices.set(store, {
+      ref: turn.id,
+      source: pending.source,
+      ...(slot ? { slot } : {}),
+      params: baseParams,
+      fields: pending.fields,
+      range: pending.range,
+      expires: store.clock() + 900000,
+      choices,
+    })
+    return turn
+  }
+  const ok = answer.status === 'fresh' || answer.status === 'stale'
+  event(t, 'guard', 'lookup.' + answer.status, ok)
+  rememberFacts(t, { lookup: answer, operation: 'lookup' })
+  const turn = store.record({
+    ...base,
+    kind: ok ? 'answer' : 'error',
+    message: ok ? '已读取数据。' : '查询未完成。',
+  })
+  if (ok && 'query' in answer && answer.query) {
+    pendingChoices.delete(store)
+    const q = answer.query
+    readings.set(store, {
+      ref: turn.id,
+      source: q.source,
+      params: 'resolved_params' in answer && answer.resolved_params ? answer.resolved_params : queryParams(q),
+      fields: 'fields' in answer ? answer.fields : undefined,
+      range: querySelection(q).mode,
+      expires: store.clock() + 900000,
+    })
+  }
+  return turn
+}
+export type ActiveCandidateGroup =
+  | {
+      owner: 'draft'
+      ref: string
+      turnId: string
+      source: DataSource
+      slot?: string
+      operation: 'create' | 'modify'
+      target?: { app_id: string; revision: number }
+      params: Record<string, unknown>
+      fields?: string[]
+      range?: string
+      choices: { ref: string; label: string; patch: Record<string, unknown>; slot?: string }[]
+      draft: NonNullable<ReturnType<typeof activeDraftChoices>>
+    }
+  | {
+      owner: 'lookup'
+      ref: string
+      source: string
+      slot?: string
+      params: Record<string, unknown>
+      fields?: string[]
+      range?: string
+      choices: { ref: string; label: string; patch: Record<string, unknown>; slot?: string }[]
+      lookup: PendingLookupChoice
+    }
+// Single source of truth for executable candidate choices in a session.
+// At most one task (either the active build draft or a standalone lookup) may own candidates.
+export function activeCandidateGroup(store: Store): ActiveCandidateGroup | undefined {
+  const d = activeDraftChoices(store)
+  if (d) {
+    return {
+      owner: 'draft',
+      ref: d.state.choiceRef ?? d.turn.id,
+      turnId: d.turn.id,
+      source: d.state.query!,
+      ...(d.state.choiceSlot ? { slot: d.state.choiceSlot } : {}),
+      operation: d.turn.pending_task!.intent,
+      target: d.turn.pending_task!.target,
+      params: d.state.work?.partial ?? {},
+      fields: d.state.work?.fields,
+      range: d.state.work?.range,
+      choices: d.state.choices!,
+      draft: d,
+    }
+  }
+  if (draft(store)?.active) return undefined
+  const p = pendingLookup(store)
+  if (p) {
+    return {
+      owner: 'lookup',
+      ref: p.ref,
+      source: p.source,
+      ...(p.slot ? { slot: p.slot } : {}),
+      params: p.params,
+      fields: p.fields,
+      range: p.range,
+      choices: p.choices,
+      lookup: p,
+    }
+  }
+  return undefined
+}
+export type DraftChoiceResolution =
+  | { ok: true; source: DataSource; subject: string; ref: string }
+  | { ok: false; code: 'permission_denied' | 'stale_app' | 'conflict' | 'invalid_parameters'; message: string }
+// Shared candidate resolution & validation path used by both natural-language choice selection
+// and direct UI candidate button clicks.
+export function resolveDraftCandidate(
+  store: Store,
+  activeChoice: NonNullable<ReturnType<typeof activeDraftChoices>>,
+  picked: { ref: string; label: string; patch: Record<string, unknown>; slot?: string },
+  available: readonly Capability[],
+  extraParams?: Record<string, unknown>,
+  range?: string,
+): DraftChoiceResolution {
+  const source = activeChoice.state.query!
+  const spec = dataSpec(source)
+  if (!spec || !sourceEnabled(available, source))
+    return { ok: false, code: 'permission_denied', message: '数据来源权限已变化，未执行。' }
+  const target = activeChoice.turn.pending_task?.target
+  if (target) {
+    const stable = store.read(target.app_id)
+    if (stable.revision !== target.revision)
+      return { ok: false, code: 'stale_app', message: '应用版本已变化，请基于最新版本重新核对。' }
+  }
+  const applied = applyChoicePatch(activeChoice.state.work?.partial, picked.patch, extraParams, spec.input)
+  if (!applied.ok)
+    return {
+      ok: false,
+      code: 'conflict',
+      message: '所选候选与附带参数冲突，未执行。请重新确认具体选项或参数。',
+    }
+  const checked = inputSchema(spec.input, true).safeParse(applied.params)
+  if (!checked.success)
+    return { ok: false, code: 'invalid_parameters', message: '参数与当前来源的约束不符。' }
+  const q = makeQuery(source, applied.params, range ?? activeChoice.state.work?.range)
+  if (!q) return { ok: false, code: 'invalid_parameters', message: '当前查询参数不完整或模式不可用。' }
+  if (directory(available)?.permits(q, 'bind') === false)
+    return { ok: false, code: 'permission_denied', message: '此查询未获应用绑定权限，未执行。' }
+  return {
+    ok: true,
+    source,
+    subject: querySelection(q).subject,
+    ref: activeChoice.state.choiceRef ?? activeChoice.turn.id,
+  }
+}
+export function applyChoicePatch(
+  baseParams: Record<string, unknown> | undefined,
+  pickedPatch: Record<string, unknown>,
+  extraParams: Record<string, unknown> | undefined,
+  specInput?: Record<string, import('@lensforge/core').InputSpec>,
+): { ok: true; params: Record<string, unknown> } | { ok: false } {
+  if (extraParams) {
+    for (const [k, v] of Object.entries(pickedPatch)) {
+      if (Object.hasOwn(extraParams, k) && !isDeepStrictEqual(extraParams[k], v)) return { ok: false }
+    }
+    if (specInput) {
+      for (const k of Object.keys(pickedPatch)) {
+        const deps = specInput[k]?.derivedFrom ?? []
+        for (const dep of deps) {
+          if (Object.hasOwn(extraParams, dep) && !isDeepStrictEqual(extraParams[dep], baseParams?.[dep]))
+            return { ok: false }
+        }
+      }
+    }
+  }
+  const withChoice = mergeParams(baseParams, pickedPatch, specInput)
+  if (!extraParams) return { ok: true, params: withChoice }
+  const merged = mergeParams(withChoice, extraParams, specInput)
+  for (const [k, v] of Object.entries(pickedPatch)) {
+    if (!isDeepStrictEqual(merged[k], v)) return { ok: false }
+  }
+  return { ok: true, params: merged }
+}
 const decision = z.discriminatedUnion('kind', [
   suggestion,
+  z.strictObject({
+    kind: z.literal('lookup'),
+    source: sourceId,
+    params: queryArguments.optional(),
+    query_ref: z.uuid().optional(),
+    choice_ref: z.string().min(1).max(16).optional(),
+    fields: z.array(sourceId).min(1).max(32).optional(),
+    range: sourceId.optional(),
+  }),
   build,
   resolve,
-  z.strictObject({
-    kind: z.enum(['answer', 'clarify', 'unsupported']),
-    relation: z.enum(['aside', 'switch', 'pause']).optional(),
-    opportunity: z.unknown().optional(),
-    assessment: assessment.optional(),
-    effect: z.string().optional(),
-    subject: quote.optional(),
-    draft: z.enum(['collect', 'approval']).optional(),
-    source: scopeFields.source,
-    preference: z.int().nonnegative().optional(),
-    question: z.boolean().optional(),
-    cardOnly: z.boolean().optional(),
-    invite: invitation.optional(),
-    follow_up: z.enum(['discussion', 'offer']).optional(),
-    message: z.string().trim().min(1).max(800),
-    suggestions: z.array(z.string().max(200)).max(3).optional(),
-  }),
+  z
+    .strictObject({
+      kind: z.enum(['answer', 'clarify', 'unsupported']),
+      relation: z.enum(['aside', 'switch', 'pause']).optional(),
+      opportunity: z.unknown().optional(),
+      assessment: assessment.optional(),
+      effect: z.string().optional(),
+      subject: quote.optional(),
+      draft: z.enum(['collect', 'approval']).optional(),
+      source: scopeFields.source,
+      preference: z.int().nonnegative().optional(),
+      question: z.boolean().optional(),
+      cardOnly: z.boolean().optional(),
+      invite: invitation.optional(),
+      follow_up: z.enum(['discussion', 'offer']).optional(),
+      message: z.string().trim().min(1).max(8192),
+      suggestions: z.array(z.string().max(200)).max(3).optional(),
+    })
+    .refine((reply) => reply.kind === 'answer' || reply.message.length <= 800, { path: ['message'] }),
   z.strictObject({
     kind: z.literal('query'),
     evidence: z.string().optional(),
@@ -896,7 +1328,10 @@ async function decide(
       event(t, 'repair', '修复个人决策格式，仅允许回复')
     }
     progress('understand')
-    const response = await publicDecision.run(round === 0, () =>
+    const plainChat =
+      snap.ctx.requested_operation === 'auto' && !snap.ctx.draft && !snap.ctx.pending_task &&
+      !snap.ctx.confirmation && !snap.ctx.pending.length
+    const response = await publicDecision.run(round === 0 && (plainChat ? 'chat' : 'summary'), () =>
       invoke(model, t, 'personal', model.name + ' · Personal Agent JSON 决策', messages, false),
     )
     if (response.tool_calls?.length) return reject('unexpected_function_call')
@@ -909,6 +1344,32 @@ async function decide(
     if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.kind !== 'string') {
       event(t, 'decision', 'invalid_json', false)
       continue
+    }
+    if (!round && data.kind === 'web_search') {
+      const request = searchRequest.safeParse(data)
+      if (!snap.search || !request.success)
+        return reject('invalid_search', '这次无法发起联网搜索。请只提供要查的公开信息。')
+      const { query, link, relation } = request.data
+      if (link && (link.mode === 'revise' || !snap.full.some((row) => row.ref === link.ref)))
+        return reject('invalid_history_link')
+      event(t, 'decision', 'web_search')
+      // Keep the private snapshot out of retrieval. Never parse web content as an operation.
+      const result = await invoke(
+        model,
+        t,
+        'personal',
+        'Personal Agent · 联网搜索',
+        [
+          { role: 'system', content: searchPrompt },
+          { role: 'user', content: query },
+        ],
+        'web_search',
+      )
+      return {
+        kind: 'answer',
+        message: result.content!.trim(),
+        relation: relation ?? (link?.mode === 'switch' ? 'switch' : 'aside'),
+      }
     }
     if (
       !round &&
@@ -952,7 +1413,7 @@ async function decide(
       data.revision === undefined &&
       data.task !== 'previous' &&
       (snap.ctx.draft?.status === 'active' || snap.ctx.pending.length === 1) &&
-      (data.changes || data.fields || data.range || data.subject) &&
+      (data.changes || data.fields || data.range || data.subject || data.params) &&
       !data.resolutions
     )
       data.revision =
@@ -1005,7 +1466,7 @@ async function decide(
       if (
         mode === 'revise' &&
         !(
-          data.kind === 'build' ||
+          data.kind === 'build' || data.kind==='lookup' ||
           (data.kind === 'action' &&
             operations.some((op) => op.operation === data.operation && op.policy.effect === 'correct')) ||
           (data.kind === 'resume_builder' && ['supply', 'correct', 'resume'].includes(data.relation)) ||
@@ -1072,6 +1533,7 @@ export async function personal(
   base: ChatTurn,
   model?: Model,
   available: readonly Capability[] = supported,
+  onStale?: () => ChatTurn,
 ): Promise<
   | ChatTurn
   | z.infer<typeof resolve>
@@ -1088,7 +1550,13 @@ export async function personal(
   progress('understand')
   const selectedPrefs = await selectMemory(store, model, base)
   if (from !== store.latest()?.id) throw new Problem(409, '会话已经更新')
-  const snap = snapshot(store, base, available, selectedPrefs)
+  const snap = snapshot(
+    store,
+    base,
+    available,
+    selectedPrefs,
+    !!model.webSearch && (base.request.intent ?? 'auto') === 'auto',
+  )
   const { shownPrefs } = snap
   function currentSources(b: z.infer<typeof legacyBasis>, refs: BoundSource[] = []) {
     return ('calc' in b ? [b.left, b.right] : [b]).every((a) => {
@@ -1143,26 +1611,393 @@ export async function personal(
     })
   }
 
-  // Retire the decision before validation can fail. The candidate remains
-  // evidence, never an executable fallback. Snapshot/version races fail closed.
-  const proposal =
-    store.latest()?.proposal ??
-    (snap.attempt.revising && base.request.app_id
-      ? store.pending().find((x) => x.proposal?.review.base.app_id === base.request.app_id)?.proposal
-      : undefined)
-  const changing =
-    proposal &&
-    snap.attempt.revising &&
-    (choice.kind !== 'build' ||
-      (choice.operation === 'modify' &&
-        snap.apps.some((x) => x.ref === choice.target && x.app.app_id === proposal.review.base.app_id)))
-  if (changing && store.pending().some((x) => x.proposal?.id === proposal.id)) {
-    const { review } = proposal
-    const saved = store.meta<{
-      work?: Work
-      task?: BuildTask
-      expires?: number
-    }>('review:' + proposal.id)
+  const seen = base.request.seen_turn_id
+  const bound =
+    (choice.kind === 'resume_builder' && choice.task !== 'previous') ||
+    (choice.kind === 'resolve' && ['create', 'approval', 'web'].includes(choice.subject)) ||
+    ((choice.kind === 'build' || choice.kind === 'lookup') && !!choice.choice_ref)
+  const displayedGroup = activeCandidateGroup(store)
+  const displayedDraft = draft(store)
+  const displays =
+    displayedGroup?.owner === 'lookup'
+      ? [displayedGroup.ref, ...(displayedGroup.lookup.displayTurnIds ?? [])]
+      : displayedDraft?.continuable
+        ? (displayedDraft.state.displayTurnIds ?? [displayedDraft.turn.id])
+        : undefined
+  const differentTask =
+    seen !== undefined && displays !== undefined && (seen === null || !displays.includes(seen))
+  if (bound && differentTask && onStale) return onStale()
+
+  const keepDraftClarify = (
+    activeChoice: NonNullable<ReturnType<typeof activeDraftChoices>> | undefined,
+    reason: string,
+    message: string,
+  ) => {
+    if (!activeChoice) return clarify(reason, message)
+    return store.atomic(() => {
+      event(t, 'guard', reason, false)
+      // Never mutate pending_build (id, grantStatus, paused, expires, reviewRequired) on rejection!
+      noteDraftDisplayTurn(store, base.id)
+      const groupRef = activeChoice.state.choiceRef ?? activeChoice.turn.id
+      return store.record({
+        ...base,
+        kind: 'clarify' as const,
+        message,
+        suggestions: activeChoice.turn.suggestions,
+        option_items: buildChoiceOptions(
+          activeChoice.state.choices,
+          groupRef,
+          base.id,
+          activeChoice.turn.suggestions,
+          2,
+          {
+            actionId: activeChoice.state.grantId,
+            revision: activeChoice.state.work?.revision ?? 1,
+            target: activeChoice.turn.pending_task?.target,
+          },
+        ),
+      })
+    })
+  }
+  const matchesDraftRef = (
+    activeChoice: NonNullable<ReturnType<typeof activeDraftChoices>>,
+    queryRef?: string,
+  ) => !queryRef || queryRef === activeChoice.turn.id || queryRef === activeChoice.state.choiceRef
+
+  if (choice.kind === 'resume_builder' && choice.choice_ref) {
+    const group = activeCandidateGroup(store)
+    const activeChoice = group?.owner === 'draft' ? group.draft : undefined
+    const choiceRef = choice.choice_ref
+    const picked = activeChoice?.state.choices?.find((c) => c.ref === choiceRef)
+    if (
+      !activeChoice ||
+      !picked ||
+      !matchesDraftRef(activeChoice, choice.query_ref) ||
+      (choice.source && choice.source !== activeChoice.state.query) ||
+      (choice.relation && !['supply', 'correct', 'resume'].includes(choice.relation)) ||
+      choice.task === 'previous' ||
+      choice.subject !== undefined ||
+      choice.scope === 'once'
+    )
+      return keepDraftClarify(activeChoice, 'invalid_lookup_choice', '候选引用已失效，请重新确认具体选项。')
+    if (!Object.hasOwn(snap.ctx.environment.sources, activeChoice.state.query!))
+      return clarify('invalid_lookup_choice', '数据来源权限已变化，未执行。')
+    const resolved = resolveDraftCandidate(store, activeChoice, picked, available, choice.params, choice.range)
+    if (!resolved.ok) {
+      if (resolved.code === 'permission_denied' || resolved.code === 'stale_app')
+        return clarify(resolved.code === 'stale_app' ? 'stale_app' : 'invalid_lookup_choice', resolved.message)
+      return keepDraftClarify(
+        activeChoice,
+        resolved.code === 'conflict' ? 'conflicting_lookup_choice' : 'invalid_parameters',
+        resolved.message,
+      )
+    }
+    clearPendingLookup(store)
+    choice = {
+      ...choice,
+      relation: !activeChoice.active ? 'resume' : (choice.relation ?? 'supply'),
+      source: resolved.source,
+      subject: resolved.subject,
+      params: undefined,
+    }
+  } else if (choice.kind === 'lookup' || (choice.kind === 'build' && (choice.query_ref || choice.choice_ref))) {
+    let prior: { source: string; params: Record<string, unknown>; fields?: string[]; range?: string } | undefined
+    let args: Record<string, unknown>
+    if (choice.choice_ref) {
+      const group = activeCandidateGroup(store)
+      if (!group) return clarify('invalid_lookup_choice', '候选引用已失效，请重新确认具体选项。')
+      if (group.owner === 'draft') {
+        const activeChoice = group.draft
+        const choiceRef = choice.choice_ref
+        const picked = group.choices.find((c) => c.ref === choiceRef)
+        const source = group.source
+        if (choice.query_ref !== undefined && !matchesDraftRef(activeChoice, choice.query_ref))
+          return keepDraftClarify(
+            activeChoice,
+            'invalid_lookup_choice',
+            '候选引用与当前待选任务不一致，请重新确认具体选项。',
+          )
+        if (choice.kind === 'build') {
+          const targetRef = choice.target
+          const targetApp =
+            choice.operation === 'modify' && targetRef
+              ? snap.apps.find((a) => a.ref === targetRef)?.app
+              : undefined
+          if (
+            choice.operation !== group.operation ||
+            (group.target && targetApp && targetApp.app_id !== group.target.app_id) ||
+            (choice.source && choice.source !== source) ||
+            choice.subject !== undefined ||
+            choice.default_ref !== undefined
+          )
+            return keepDraftClarify(
+              activeChoice,
+              'invalid_lookup_choice',
+              '当前待选选项与正在进行的任务不一致，请先确认或取消原任务。',
+            )
+        } else if (choice.source !== source) {
+          return keepDraftClarify(activeChoice, 'invalid_lookup_choice', '候选引用与当前来源不符，请重新确认具体选项。')
+        }
+        if (!picked) return keepDraftClarify(activeChoice, 'invalid_lookup_choice', '候选引用已失效，请重新确认具体选项。')
+        if (!Object.hasOwn(snap.ctx.environment.sources, source))
+          return clarify('invalid_lookup_choice', '数据来源权限已变化，未执行。')
+        const resolved = resolveDraftCandidate(store, activeChoice, picked, available, choice.params, choice.range)
+        if (!resolved.ok) {
+          if (resolved.code === 'permission_denied' || resolved.code === 'stale_app')
+            return clarify(resolved.code === 'stale_app' ? 'stale_app' : 'invalid_lookup_choice', resolved.message)
+          return keepDraftClarify(
+            activeChoice,
+            resolved.code === 'conflict' ? 'conflicting_lookup_choice' : 'invalid_parameters',
+            resolved.message,
+          )
+        }
+        clearPendingLookup(store)
+        return {
+          resume: true,
+          choice: {
+            kind: 'resume_builder',
+            relation: activeChoice.active ? 'supply' : 'resume',
+            choice_ref: choiceRef,
+            query_ref: resolved.ref,
+            source: resolved.source,
+            subject: resolved.subject,
+            ...(choice.range && { range: choice.range }),
+            ...(choice.fields && choice.fields.length <= dataCapacity && { fields: choice.fields }),
+          },
+        }
+      }
+      const choiceRef = choice.choice_ref
+      const pending = group.lookup
+      const picked = pending.choices.find((c) => c.ref === choiceRef)
+      if (
+        !picked ||
+        (choice.query_ref && pending.ref !== choice.query_ref) ||
+        (choice.source && pending.source !== choice.source)
+      )
+        return clarify('invalid_lookup_choice', '候选引用已失效，请重新确认具体选项。')
+      const specInput = dataSpec(pending.source)?.input
+      const applied = applyChoicePatch(pending.params, picked.patch, choice.params, specInput)
+      if (!applied.ok)
+        return clarify('conflicting_lookup_choice', '所选候选与附带参数冲突，未执行。请重新确认具体选项或参数。')
+      args = applied.params
+      prior = {
+        source: pending.source,
+        params: mergeParams(pending.params, picked.patch, specInput),
+        fields: pending.fields,
+        range: pending.range,
+      }
+    } else {
+      const lastRead = choice.query_ref ? lookupMaterial(store) : undefined
+      if (
+        choice.query_ref &&
+        (!lastRead || lastRead.ref !== choice.query_ref || (choice.source && lastRead.source !== choice.source))
+      )
+        return clarify('invalid_lookup_reference', '查询引用已失效。')
+      prior = lastRead
+      const targetSource = choice.kind === 'lookup' ? choice.source : (lastRead?.source ?? choice.source)
+      args = mergeParams(lastRead?.params, choice.params, targetSource ? dataSpec(targetSource)?.input : undefined)
+    }
+    if (choice.kind === 'lookup') {
+      const service = directory(available)
+      if (
+        !service ||
+        !Object.hasOwn(snap.ctx.environment.lookups, choice.source) ||
+        (base.request.intent ?? 'auto') !== 'auto'
+      )
+        return clarify('lookup_denied', '当前未授权该查询。')
+      progress('read')
+      const selectedFields = choice.fields ?? prior?.fields
+      const selectedRange = choice.range ?? prior?.range
+      const answer = await service.lookup(choice.source, args, selectedFields, selectedRange)
+      if (store.latest()?.id !== snap.latest) return clarify('stale_turn', '会话已更新，未采用查询结果。')
+      if (!choice.choice_ref) {
+        clearPendingLookup(store)
+        pauseDraft(store)
+      }
+      if (answer.status === 'unavailable' && 'choices' in answer && answer.choices?.length) {
+        const specInput = dataSpec(choice.source)?.input
+        const choices = answer.choices.map((c, i) => ({
+          ref: 'C' + (i + 1),
+          label: c.label,
+          patch: c.patch,
+          ...(c.slot ? { slot: c.slot } : {}),
+        }))
+        const baseParams =
+          'partial_resolved' in answer && answer.partial_resolved
+            ? mergeParams(args, answer.partial_resolved, specInput)
+            : args
+        const detail = 'detail' in answer && answer.detail ? answer.detail : '存在多个候选位置，请选择具体一项。'
+        const slot = 'slot' in answer && typeof answer.slot === 'string' ? answer.slot : undefined
+        event(t, 'guard', 'lookup.ambiguous', false)
+        rememberFacts(t, {
+          lookup: {
+            status: 'ambiguous',
+            source: choice.source,
+            reason: 'reason' in answer ? answer.reason : 'ambiguous_place',
+            detail,
+            candidates: choices.map(({ ref, label }) => ({ ref, label })),
+          },
+          operation: 'lookup',
+        })
+        const suggestions = choices.map((c) => c.label).slice(0, 3)
+        const turn = store.record({
+          ...base,
+          kind: 'clarify',
+          message: detail,
+          suggestions,
+          option_items: buildChoiceOptions(choices, base.id, base.id, suggestions, 3),
+        })
+        pendingChoices.set(store, {
+          ref: turn.id,
+          source: choice.source,
+          ...(slot ? { slot } : {}),
+          params: baseParams,
+          fields: selectedFields,
+          range: selectedRange,
+          expires: store.clock() + 900000,
+          choices,
+        })
+        return turn
+      }
+      const ok = answer.status === 'fresh' || answer.status === 'stale'
+      event(t, 'guard', 'lookup.' + answer.status, ok)
+      rememberFacts(t, { lookup: answer, operation: 'lookup' })
+      const turn = store.record({
+        ...base,
+        kind: ok ? 'answer' : 'error',
+        message: ok ? '已读取数据。' : '查询未完成。',
+      })
+      if (ok && 'query' in answer && answer.query) {
+        pendingChoices.delete(store)
+        const q = answer.query
+        readings.set(store, {
+          ref: turn.id,
+          source: q.source,
+          params: 'resolved_params' in answer && answer.resolved_params ? answer.resolved_params : queryParams(q),
+          fields: 'fields' in answer ? answer.fields : undefined,
+          range: querySelection(q).mode,
+          expires: store.clock() + 900000,
+        })
+      }
+      return turn
+    }
+    if (!prior || choice.subject !== undefined || choice.default_ref !== undefined)
+      return clarify('invalid_lookup_scope', '无法将查询结果与当前操作绑定。')
+    if (choice.operation === 'create') {
+      choice = {
+        ...choice,
+        source: prior.source,
+        params: args,
+        range: choice.range ?? prior.range,
+        fields:
+          choice.fields ?? (prior.fields && prior.fields.length <= dataCapacity ? prior.fields : undefined),
+      }
+    } else {
+      // Allow binding a verified lookup / candidate choice onto an existing app of the SAME source.
+      const targetRef = choice.target
+      const targetApp = targetRef ? snap.apps.find((a) => a.ref === targetRef)?.app : undefined
+      if (!targetApp || (base.request.app_id && base.request.app_id !== targetApp.app_id))
+        return clarify('ambiguous_target', '请选择要修改的应用。', snap.apps.map((a) => a.app))
+      const stableApp = store.read(targetApp.app_id)
+      if (stableApp.revision !== targetApp.revision)
+        return clarify('stale_app', '应用版本已变化，请重新确认。')
+      if (!stableApp.config.data || stableApp.config.data.source !== prior.source)
+        return clarify('invalid_lookup_scope', '所选查询与目标应用的数据来源不一致，未修改。')
+      const specInput = dataSpec(prior.source)?.input
+      const existingParams = queryParams(stableApp.config.data)
+      const mergedForEdit = mergeParams(existingParams, args, specInput)
+      choice = {
+        ...choice,
+        source: undefined,
+        params: mergedForEdit,
+        range: choice.range ?? prior.range,
+      }
+    }
+  }
+  // Resolve the live proposal before filling missing nested inputs. The stable
+  // revision still anchors the diff and the next confirmation.
+  const currentTarget = choice.kind === 'build' && choice.operation === 'modify' ? choice.target : undefined
+  const selectedApp = currentTarget ? snap.apps.find((a) => a.ref === currentTarget)?.app : undefined
+  const pending = snap.attempt.revising ? store.pending() : []
+  const latest = store.latest()?.proposal
+  const proposal = pending.find((x) => x.proposal?.id === latest?.id)?.proposal ??
+    (base.request.app_id ? pending.find((x) => x.proposal?.review.base.app_id === base.request.app_id)?.proposal : undefined)
+  const revising = proposal && (choice.kind !== 'build' || selectedApp?.app_id === proposal.review.base.app_id)
+    ? proposal : undefined
+  const saved = revising && store.meta<{
+    digest: string
+    expires?: number
+    work?: Work
+    task?: BuildTask
+  }>('review:' + revising.id)
+  if (revising) {
+    const { review } = revising
+    const stable = store.read(review.base.app_id)
+    if (
+      !saved || (saved.expires !== undefined && saved.expires <= Date.now()) ||
+      (base.request.app_id && base.request.app_id !== stable.app_id) ||
+      stable.revision !== review.base.revision || saved.digest !== reviewKey(stable, review) ||
+      (choice.kind === 'resume_builder' && choice.task === 'previous')
+    ) return clarify('invalid_parameters', '原候选已失效，请重新核对当前版本。')
+    // The pending approval is single-use even if validation of the edit fails.
+    store.take(revising.id)
+    event(t, 'guard', '修订已撤销旧提案')
+  }
+  // A parameterless or fully defaulted contract needs no artificial object prompt.
+  if (
+    choice.kind === 'build' &&
+    choice.operation === 'create' &&
+    choice.source &&
+    !choice.params &&
+    choice.subject === undefined &&
+    choice.default_ref === undefined &&
+    !choice.changes?.some((c) => c.part === 'subject') &&
+    makeQuery(choice.source, {}, choice.range)
+  )
+    choice.params = {}
+  let partial: Record<string, unknown> | undefined
+  if ((choice.kind === 'build' || choice.kind === 'resume_builder') && choice.params) {
+    const resume = choice.kind === 'resume_builder' ? choice : undefined
+    const state = resume && !revising ? draft(store)?.state : undefined
+    const existing = revising
+      ? revising.review.candidate.config.data
+      : selectedApp && store.read(selectedApp.app_id).config.data
+    const source = state?.query ?? existing?.source ?? choice.source
+    const spec = source && dataSpec(source)
+    if (
+      !source ||
+      !spec ||
+      !Object.hasOwn(snap.ctx.environment.sources, source) ||
+      choice.subject !== undefined ||
+      (choice.source && choice.source !== source) ||
+      choice.changes?.some((x) => x.part === 'subject') ||
+      (resume && !revising &&
+        (!state ||
+          !['supply', 'correct', 'resume'].includes(resume.relation ?? '') ||
+          resume.task === 'previous')) ||
+      (choice.kind === 'build' && (choice.default_ref !== undefined || choice.adjustments))
+    )
+      return clarify('invalid_parameters', '请核对数据来源和查询参数。')
+    const current =
+      existing ?? (state?.subject ? boundQuery(source, state.subject, state.work?.range) : undefined)
+    if (state?.subject && !current) return clarify('invalid_parameters', '原查询绑定已失效。')
+    const args = mergeParams(current ? queryParams(current) : state?.work?.partial, choice.params, spec.input)
+    const checked = inputSchema(spec.input, true).safeParse(args)
+    if (!checked.success) return clarify('invalid_parameters', '参数与当前来源的约束不符。')
+    const q = makeQuery(source, args, choice.range ?? state?.work?.range ?? (current && querySelection(current).mode))
+    if (q) choice.subject = querySelection(q).subject
+    else if (
+      !dataOptions(source, choice.range) ||
+      existing ||
+      state?.subject ||
+      (resume && state?.step !== 'subject')
+    )
+      return clarify('invalid_parameters', '当前查询参数不完整或模式不可用。')
+    else partial = checked.data
+    if (resume) resume.params = partial
+  }
+  if (revising && saved) {
+    const { review } = revising
     const work = saved?.work ?? initialWork(store.latest()!.request.text)
     const target = {
       app_id: review.base.app_id,
@@ -1175,7 +2010,7 @@ export async function personal(
       (selected.changes || (cfg.data && (selected.subject || selected.fields || selected.range))) &&
       validScope(selected) &&
       selected.scope !== 'once' &&
-      (!selected.destination || selected.destination === 'unspecified') &&
+      (!selected.destination || selected.destination === 'unspecified' || selected.destination === saved.task?.destination) &&
       !selected.exclude?.length &&
       (selected.kind === 'build' ||
         (selected.relation === 'correct' && selected.revision === work.revision)) &&
@@ -1191,11 +2026,7 @@ export async function personal(
       source: cfg.data?.source,
       deadline: saved?.expires,
     }
-    store.atomic(() => {
-      store.take(proposal.id)
-      event(t, 'guard', '修订已撤销旧提案')
-    })
-    if (next) return { build: { ...task, replaces: proposal.id, work: next } }
+    if (next) return { build: { ...task, replaces: revising.id, work: next } }
     return store.atomic(() => {
       store.stage({
         id: t.id,
@@ -1339,18 +2170,26 @@ export async function personal(
       ) {
         return store.atomic(() => {
           event(t, 'guard', 'unverified_result', false)
-          store.stage({
+          const grantId = randomUUID()
+          const state: PendingBuild = {
             id: t.id,
+            taskId: t.id,
+            grantId,
+            grantStatus: 'active',
+            displayTurnIds: [t.id],
             mode: 'approval',
             origin: text,
             expires: t.started_ms + 900000,
             work: initialWork(text),
-          })
+          }
+          store.stage(state)
+          const suggestions = ['保存为应用']
           return store.record({
             ...base,
             kind: 'clarify' as const,
             message: '还没有创建应用。需要按刚才的要求保存为应用吗？',
-            suggestions: ['保存为应用'],
+            suggestions,
+            option_items: buildDraftOptions(state, t.id, suggestions),
             pending_task: { intent: 'create' as const, request: text },
           })
         })
@@ -1378,8 +2217,12 @@ export async function personal(
         (raw.data.plan.capabilities.includes('data') && invite.source === assessment?.data?.source))
     let cardRequired = requireStaticCard || !!cardInvitation
     return store.atomic(() => {
-      // A new topic cannot carry the old card or its consent into the new offer.
+      // A new topic cannot carry the old card, its consent, or abandoned candidates.
       const priorOffer = activeOffer(store)
+      if (switchTopic) {
+        clearPendingLookup(store)
+        pauseDraft(store)
+      }
       if (switchTopic && priorOffer) {
         store.putMeta('active', null)
         event(t, 'decision', '换题已撤下旧建议')
@@ -1508,8 +2351,13 @@ export async function personal(
           if (added.length) work.requiredItems = added
         }
         const operation = target ? 'modify' : 'create'
-        store.stage({
+        const grantId = randomUUID()
+        const state: PendingBuild = {
           id: t.id,
+          taskId: t.id,
+          grantId,
+          grantStatus: 'active',
+          displayTurnIds: [t.id],
           origin: input,
           step: 'proposal',
           expires: t.started_ms + 900000,
@@ -1524,13 +2372,16 @@ export async function personal(
           reviewRequired: !target,
           subject: work.subject,
           work,
-        })
+        }
+        store.stage(state)
+        const suggestions = [target ? '预览修改' : '核对创建要求', '取消']
         return store.record({
           ...base,
           kind: 'clarify',
           message: choice.message,
           message_source: 'personal',
-          suggestions: [target ? '预览修改' : '核对创建要求', '取消'],
+          suggestions,
+          option_items: buildDraftOptions(state, t.id, suggestions, target),
           pending_task: { intent: operation, request: input, target },
         })
       }
@@ -1544,7 +2395,18 @@ export async function personal(
         reply.kind === 'clarify' &&
         reply.message === choice.message
       ) {
-        store.stage({ ...open.state, id: t.id, offered: undefined, web: undefined }, open.turn.id)
+        store.stage(
+          {
+            ...open.state,
+            id: t.id,
+            grantId: randomUUID(),
+            grantStatus: 'active',
+            displayTurnIds: [t.id],
+            offered: undefined,
+            web: undefined,
+          },
+          open.turn.id,
+        )
         return store.record({
           ...base,
           kind: 'clarify',
@@ -1562,6 +2424,13 @@ export async function personal(
         snap.attempt.follow
       )
         store.putMeta('active', { ...priorOffer, origin: base.id })
+      if (!switchTopic && !differentTask) {
+        if (displayedGroup?.owner === 'lookup') {
+          const lookup = displayedGroup.lookup
+          lookup.displayTurnIds = [...(lookup.displayTurnIds ?? []).slice(-15), base.id]
+        } else if (displayedDraft?.continuable) noteDraftDisplayTurn(store, base.id)
+        revokeDraftGrant(store)
+      }
       const { relation, ...publicReply } = reply
       if (relation) event(t, 'decision', '对话关系 · ' + relation)
       return store.record({
@@ -1645,6 +2514,7 @@ export async function personal(
     if (!validScope(choice)) return clarify('invalid_scope', '使用范围和原话不一致，想在哪一端使用？')
     const { destination, scope, exclude, source: channel } = choice
     const task: BuildTask = {
+      partial,
       separate: choice.separate,
       range: choice.range,
       literal_tokens: choice.literal_tokens,
@@ -1774,7 +2644,9 @@ export async function personal(
         task.subject = selected.subject
         if (task.subject || task.needsSubject) delete task.preference
       } else if (choice.changes) return clarify('missing_base', '新建应用没有可修改的旧版本。')
-      return choice.target ? clarify('unexpected_target', '要另建还是修改已有应用？') : { build: task }
+      return choice.target
+        ? clarify('unexpected_target', '要另建还是修改已有应用？')
+        : (clearPendingLookup(store), { build: task })
     }
     if (!target || (base.request.app_id && base.request.app_id !== target.app_id))
       return clarify(
@@ -1824,6 +2696,7 @@ export async function personal(
       task.work = work
       task.reviewOnly = true
     }
+    clearPendingLookup(store)
     return {
       build: {
         ...task,
@@ -1836,6 +2709,8 @@ export async function personal(
     if (choice.basis && !currentSources(choice.basis))
       return clarify('stale_reference', '参数来源已变化，请核对当前值。')
     if (store.latest()?.id !== snap.latest) return clarify('stale_turn', '会话已更新，工具未执行。')
+    clearPendingLookup(store)
+    pauseDraft(store)
     return runTool(store, base, cmd, 'studio.chat')
   }
   const lookup = Date.now()
@@ -1872,6 +2747,8 @@ export async function personal(
     lookup,
   )
   return store.atomic(() => {
+    clearPendingLookup(store)
+    pauseDraft(store)
     store.toolEvent(
       t.id,
       store.clock(),

@@ -223,7 +223,10 @@ test('incompatible mode cannot reach approval or Builder; a later valid selectio
     const c = await s.chat('那就给我对手和开球时间')
     assert.equal(s.store.meta('pending_build').step, 'approval')
     assert.deepEqual(s.store.list(), [])
-    const d = await s.chat(c.suggestions[0])
+    const opt = c.option_items?.[0]
+    assert(opt)
+    const { label: _l, ...sel } = opt
+    const d = await s.post('chat', { intent: 'auto', text: opt.label, selection: sel })
     assert.deepEqual(d.version.config.data, q)
     assert.deepEqual(s.requests[0].available_fields, ['matchup', 'tipoff'])
     assert.deepEqual(s.checks[0].data_binding.allowed.fields, s.requests[0].available_fields)

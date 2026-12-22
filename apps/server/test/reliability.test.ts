@@ -1934,7 +1934,9 @@ test('lifetime is scoped to the current task, never inferred from a bare acknowl
     const first = await s.run('chat', { text: '帮我做个45秒的倒计时。' })
     assert.equal(first.pending_task.intent, 'create')
     s.builder.push(json({ kind: 'clarify', message: '需要什么功能？' }))
-    await s.run('chat', { text: reply })
+    const opt = reply === '保存为应用' ? first.option_items?.[0] : undefined
+    const sel = opt ? (({ label: _l, ...rest }) => rest)(opt) : undefined
+    await s.run('chat', { text: reply, ...(sel ? { selection: sel } : {}) })
     const calls = s.calls.filter((c) => c.name === 'offline-builder')
     assert.equal(calls.length, reply === '保存为应用' ? 1 : 0)
     if (calls.length) assert.match(calls[0].input.request, /45秒/)
@@ -2129,7 +2131,10 @@ test('false creation receipt can only stage the original explicit request for ne
   assert.equal(r.kind, 'clarify')
   assert.equal(s.store.list().length, 0)
   s.builder.push(json({ kind: 'clarify', message: '需要哪几项？' }))
-  await s.run('chat', { text: '保存为应用' })
+  const opt = r.option_items?.[0]
+  assert(opt)
+  const { label: _l, ...sel } = opt
+  await s.run('chat', { text: opt.label, selection: sel })
   const last = s.calls.at(-1)
   assert.equal(last.name, 'offline-builder')
   assert.ok(last.input.request.startsWith(text))
@@ -2696,7 +2701,10 @@ test('direct lifetime choice cannot revive an expired application request', asyn
   assert(first.pending_task)
   first.trace.started_ms -= 901000
   s.store.db.prepare('UPDATE turns SET data=? WHERE id=?').run(JSON.stringify(first), first.id)
-  await s.run('chat', { text: '保存为应用' })
+  const opt = first.option_items?.[0]
+  assert(opt)
+  const { label: _l, ...sel } = opt
+  await s.run('chat', { text: opt.label, selection: sel })
   assert.deepEqual(s.store.list(), [])
   assert.equal(s.calls.length, 1)
 })
@@ -2753,7 +2761,10 @@ test('choice requires a persistence grant across resolution, resumption and dire
       assert.equal(s.calls.filter((x) => !x.input.review).length, 2)
       assert.ok(s.calls.length <= 3)
       assert.deepEqual(s.store.list(), [])
-      const done = await s.run('chat', { text: '保存为应用' })
+      const opt = again.option_items?.[0]
+      assert(opt)
+      const { label: _l, ...sel } = opt
+      const done = await s.run('chat', { text: opt.label, selection: sel })
       assert.equal(done.kind, 'created')
       assert.equal(s.calls.at(-1).input.brief.goal, '倒计时')
       assert.equal(s.calls.at(-1).input.request, text + '\n用户补充：保存为应用')
@@ -2805,7 +2816,10 @@ test('discussion becomes a commission only on a new request and a user citation 
     assert.equal(review.kind, 'clarify')
     assert(review.suggestions?.length, review.message)
     s.builder.push(create(pages(...lines)))
-    const r = await s.run('chat', { text: review.suggestions[0] })
+    const opt = review.option_items?.[0]
+    assert(opt)
+    const { label: _l, ...sel } = opt
+    const r = await s.run('chat', { text: opt.label, selection: sel })
     assert.equal(r.kind, 'created', JSON.stringify(r.trace))
     assert.deepEqual(
       r.version.config.state.cards.initial.map((x) => x.text),

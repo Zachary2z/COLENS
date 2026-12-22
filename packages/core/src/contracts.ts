@@ -1,4 +1,4 @@
-import { sources, type DataSlot, type DataResult } from './data.js'
+import { sources, type DataNotice, type DataSlot, type DataResult } from './data.js'
 import type { AppConfig, Component, Variable } from './schema.js'
 export type { AppConfig, Component, Variable }
 
@@ -129,7 +129,15 @@ export type SlotValue =
 export type HudView = Version & {
   name: string
   layout: AppConfig['layout']['preset']
-  data?: { subject?: string; city: string; source: string; status: DataResult['status']; fetched_ms?: number }
+  data?: {
+    source_id?: string
+    subject?: string
+    city: string
+    source: string
+    status: DataResult['status']
+    fetched_ms?: number
+    notice?: DataNotice
+  }
   slots: Partial<Record<Component['slot'], SlotValue>>
   inputs: Input[]
   input_labels: Partial<Record<Input, string>>

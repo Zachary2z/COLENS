@@ -1,5 +1,7 @@
+import { directory } from './directory.ts'
 import {
   requiresWebRuntime,
+  dataSpec,
   dataOptions,
   dataCapacity,
   prepareVersion,
@@ -44,7 +46,8 @@ function permitsReset(caps: readonly Capability[]) {
 }
 export function compatible(c: AppConfig, caps: readonly Capability[]) {
   if (!permitsReset(caps) && requiresWebRuntime(c)) return false
-  if (c.data && !sourceEnabled(caps, c.data.source)) return false
+  if (c.data && (!sourceEnabled(caps, c.data.source) || directory(caps)?.permits(c.data, 'bind') === false))
+    return false
   return (
     focusReady(caps) ||
     c.layout.preset !== 'single_focus' ||
@@ -84,7 +87,7 @@ export function appOperations(available: readonly Capability[]) {
   )
 }
 
-type DataTarget = { source: keyof typeof registry.sources; mode?: string }
+type DataTarget = { source: string; mode?: string }
 export function describeCapabilities(available: readonly Capability[] = supported, target?: DataTarget) {
   const has = (cap: Capability) => available.includes(cap)
   if (!has('display') || !has('input') || !has('state')) return '目标端缺少基本能力，无法创建或修改应用。'
@@ -108,7 +111,7 @@ export function describeCapabilities(available: readonly Capability[] = supporte
     `actions 值 {label:"短按钮名",when:可省略条件,steps:[操作]}。每个动作 1～${limits.actionSteps} 步。条件 {key:"整数状态ID",op:"lt|eq|gt|lte|gte"之一,value:整数或{param:"参数ID"}}。操作可选 when，每步读取最新值。目标与显示、上限、条件、提示共用参数。可用操作 ${ops.map((op) => `{op:"${op}",${registry.operationSpecs[op].fields}}`).join('，')}`,
     `input_bindings 的键 ${registry.inputs.filter((i) => i !== 'back').join('/')} 对应动作ID，primary 必填，省略 back。名称≤${limits.name}字，组件标签≤${limits.label}，按钮≤${limits.action}。`,
     has('data')
-      ? dataGuide(available, true, target)
+      ? dataGuide(available, target)
       : supported.every(has)
         ? '当前目标禁止 Data 和 data.refresh，不能使用动态数据。'
         : '',
@@ -128,65 +131,81 @@ export function describeCapabilities(available: readonly Capability[] = supporte
     .join('\n')
 }
 
-export function sourceEnabled(
-  caps: readonly Capability[] & { nbaWeb?: boolean },
-  source: keyof typeof registry.sources,
-) {
-  return (
-    caps.includes('data') &&
-    focusReady(caps) &&
-    (!registry.sources[source].serverOnly || caps.nbaWeb === true)
-  )
+export function sourceIds(caps: readonly Capability[]) {
+  return (directory(caps)?.ids() ?? Object.keys(registry.sources)).filter((id) => sourceEnabled(caps, id))
 }
-export function dataCatalog(source: keyof typeof registry.sources, target?: DataTarget) {
-  const spec = registry.sources[source]
+export function sourceEnabled(caps: readonly Capability[] & { nbaWeb?: boolean }, source: string) {
+  if (!caps.includes('data') || !focusReady(caps)) return false
+  const live = directory(caps)
+  if (live) return !!live.access(source)?.bind
+  // Standalone, no HTTP deployment. Only bundled drivers can be attested.
+  const device = dataSpec(source)?.device
+  return device === 'direct' || (device === 'snapshot' && caps.nbaWeb === true)
+}
+export function dataCatalog(source: string, target?: DataTarget) {
+  const spec = dataSpec(source)!
   const fields = target ? (dataOptions(source, target.mode)?.fields ?? []) : Object.keys(spec.fields)
   const entries = Object.entries(spec.fields).filter(([id]) => fields.includes(id))
   return {
+    name: spec.name,
     subject_key: spec.subjectKey,
+    ...(!spec.subjectKey && { params: spec.input }),
     description: spec.description,
-    ...('modes' in spec && {
+    ...(spec.modes && {
       default_mode: target ? undefined : spec.defaultMode,
       modes: Object.fromEntries(
         Object.entries(spec.modes).filter(([id]) => !target || id === (target.mode ?? spec.defaultMode)),
       ),
     }),
+    valid_ms: spec.refresh.valid_ms,
     max_fields: dataCapacity,
     fields: entries.map(([, f]) => f.label),
     field_names: Object.fromEntries(entries.map(([id, f]) => [id, f.label])),
-    metadata: Object.fromEntries(entries.map(([id, f]) => [id, { unit: f.unit, kind: f.kind }])),
+    metadata: Object.fromEntries(
+      entries.map(([id, f]) => [
+        id,
+        {
+          unit: f.unit,
+          kind: f.kind,
+          type: f.type,
+          precision: f.precision,
+          description: f.description,
+          requires: f.requires,
+          excludes: f.excludes,
+        },
+      ]),
+    ),
   }
 }
-export function dataGuide(
-  caps: readonly Capability[] & { nbaSnapshot?: boolean; dataRelay?: boolean },
-  builder = true,
-  target?: DataTarget,
-) {
-  const ids = (Object.keys(registry.sources) as (keyof typeof registry.sources)[]).filter(
-    (id) => (!target || target.source === id) && sourceEnabled(caps, id),
-  )
+export function dataGuide(caps: readonly Capability[], target?: DataTarget) {
+  const ids = sourceIds(caps).filter((id) => (!target || target.source === id) && sourceEnabled(caps, id))
   if (!ids.length) return ''
   return (
     ids
       .map((id) => {
-        const spec = registry.sources[id],
+        const spec = dataSpec(id)!,
           catalog = dataCatalog(id, target)
-        const objects =
-          'teams' in spec
-            ? Object.entries(spec.teams).map(([code, t]) => code + '=' + t.label)
-            : Object.keys(spec.cities)
-        const shape = builder
-          ? '顶层 data={source:"' + id + '",' + spec.subjectKey + ('modes' in spec ? ',mode' : '') + '}。'
-          : ''
+        const objects = spec.objects
+          ? Object.entries(spec.objects)
+              .map(([code, t]) => (code === t.label ? code : code + '=' + t.label))
+              .join('、')
+          : '按 params 约束填写结构化对象'
+        const shape =
+          '顶层 data={source:"' +
+          id +
+          '",' +
+          (spec.subjectKey ?? 'params') +
+          (spec.modes ? ',mode' : '') +
+          '}。'
         return (
           spec.name +
           '（' +
-          spec.topics.join('、') +
+          (spec.topics?.join('、') ?? spec.name) +
           '）' +
           shape +
-          spec.subjectKey +
+          (spec.subjectKey ?? 'params') +
           ' 取 ' +
-          objects.join('、') +
+          objects +
           '。交付 ' +
           dataDelivery(caps, id) +
           '。' +
@@ -194,11 +213,9 @@ export function dataGuide(
         )
       })
       .join('。') +
-    '。modes 存在时仅可用所选模式的 fields。model 为当前模型估算，forecast 为本小时预报。web 仅网页，snapshot 眼镜只显示同步时的快照，更新须重新同步，dynamic 眼镜可前台刷新' +
-    '。仅受控只读应用，网页可手动刷新或可见时轮询。无即时聊天查询、后台、推送或事件提醒。缺必要参数先问，不猜。' +
-    (builder
-      ? '按需一至两个不同字段，单项 single_focus.content，双项 dual_metric.left/right。组件仅 type:Data,slot,field。state 空对象，省略 timers、events、params。唯一动作 label 刷新，steps 仅 [{"op":"data.refresh"}]，primary 绑定。修改保留未涉及的查询、字段及位置。替换时用新字段占原槽位，不同时保留被替换项。'
-      : '以上是 COLENS 内置数据应用能力，无需安装第三方插件。明确要应用或小组件走 build，缺必要查询对象只问该项，不猜测。只有主动推荐 data 才要求持续查看且有实际困难，单次咨询不创建。方案写明查询对象、字段和限制，不混合其他能力。')
+    '。modes 存在时仅可用所选模式的 fields。model 为当前模型估算，forecast 为预报区间，observation 为观测值。web 仅网页，snapshot 眼镜只显示同步时的快照，更新须重新同步，dynamic 眼镜可前台刷新' +
+    '。仅受控只读应用，网页可手动刷新或可见时轮询。后台、推送或事件提醒不可用。缺必要参数先问，不猜。' +
+    '按需一至两个不同字段，单项 single_focus.content，双项 dual_metric.left/right。组件仅 type:Data,slot,field。state 空对象，省略 timers、events、顶层 params。唯一动作 label 刷新，steps 仅 [{"op":"data.refresh"}]，primary 绑定。修改保留未涉及的查询、字段及位置。替换时用新字段占原槽位，不同时保留被替换项。'
   )
 }
 
@@ -209,10 +226,12 @@ export function dataDelivery(
     nbaSnapshot?: boolean
     publicDataPush?: boolean
   },
-  source: keyof typeof registry.sources,
+  source: string,
 ) {
   if (!sourceEnabled(caps, source)) return undefined
-  if (!registry.sources[source].serverOnly) return caps.publicDataPush ? 'dynamic' : 'web'
+  const live = directory(caps)
+  if (live) return live.access(source)?.delivery
+  if (dataSpec(source)?.device === 'direct') return caps.publicDataPush ? 'dynamic' : 'web'
   return caps.dataRelay ? 'dynamic' : caps.nbaSnapshot ? 'snapshot' : 'web'
 }
 
@@ -222,16 +241,62 @@ export function deliveryMode(c: AppConfig, caps: readonly Capability[]) {
   return c.data ? (dataDelivery(caps, c.data.source) ?? 'web') : 'normal'
 }
 
+export type DeliveryCapabilities = {
+  mode: 'web' | 'preview' | 'snapshot' | 'dynamic' | 'normal'
+  web_only: boolean
+  isolated_preview: boolean
+  deliverable_to_glasses: boolean
+  can_sync_to_glasses: boolean
+  glasses_update: 'unavailable' | 'resync' | 'foreground_and_manual' | 'local_only'
+  web_refresh?: { manual: boolean; foreground_seconds: number | null }
+  glasses_refresh?: { manual: boolean; foreground_seconds: number | null }
+}
+
+// Single authoritative capability summary shared by Personal decisions, result explanations,
+// and factual verification across web-only, isolated preview, snapshot, dynamic, and local apps.
+export function deliveryFacts(
+  mode: DeliveryCapabilities['mode'],
+  refresh?: ReturnType<typeof refreshAccess>,
+): DeliveryCapabilities {
+  const webOnly = mode === 'web' || mode === 'preview'
+  const deliverable = !webOnly
+  const glassesUpdate: DeliveryCapabilities['glasses_update'] =
+    mode === 'dynamic'
+      ? 'foreground_and_manual'
+      : mode === 'snapshot'
+        ? 'resync'
+        : mode === 'normal'
+          ? 'local_only'
+          : 'unavailable'
+  return {
+    mode,
+    web_only: webOnly,
+    isolated_preview: mode === 'preview',
+    deliverable_to_glasses: deliverable,
+    can_sync_to_glasses: deliverable,
+    glasses_update: glassesUpdate,
+    ...(refresh && {
+      web_refresh: refresh.web,
+      glasses_refresh: {
+        manual: refresh.glasses.manual,
+        foreground_seconds: refresh.glasses.foreground_seconds,
+      },
+    }),
+  }
+}
+
 export function refreshAccess(
   caps: readonly Capability[],
-  source: keyof typeof registry.sources,
+  source: string,
   previewOnly: boolean,
   webOnly = false,
 ) {
   const mode = previewOnly ? 'preview' : webOnly ? 'web' : dataDelivery(caps, source)
+  const policy = dataSpec(source)?.refresh
+  const enabled = sourceEnabled(caps, source)
   const foreground = {
-    manual: true,
-    foreground_seconds: registry.sources[source].refresh.interval_ms / 1000,
+    manual: enabled,
+    foreground_seconds: enabled && policy ? policy.interval_ms / 1000 : null,
   }
   return {
     web: foreground,
